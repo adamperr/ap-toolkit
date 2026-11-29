@@ -173,7 +173,7 @@ const HELP = `**AP Toolkit** puts the things you'd otherwise type on buttons.
 | **Remote Control** | Claude Code's own **Enable Remote Control for all sessions** setting. On, every tab you open from then on connects by itself, so you can pick up any session in the Claude app on your phone or at claude.ai/code, and this tab connects right away. A tab that was already open connects when it restarts. Off stops new tabs from connecting; a connected tab stays connected until you close it. While a session is connected, its conversation is stored on Anthropic's servers. Your PC must stay awake with the tab open. The row hides where Remote Control isn't available or your organization locks it. |
 | **On / Off pills** | Each setting sits in the box's right-hand column with its pill. Press the pill to switch it; it's green while on. |
 | **Start session** | Asks Claude to read the project map and tell you where things stand. |
-| **New tab** | Opens a Windows Terminal tab in this folder, named for the project and in its color, and starts a fresh Claude session there, with an empty box. Claude Code leaves that tab's name alone. Tabs you open yourself stay plain and read **Claude Code**. |
+| **New tab** | At the top right of the controls box, left of the version (on the **SESSION** row in a narrow window). Opens a Windows Terminal tab in this folder, named for the project and in its color, and starts a fresh Claude session there, with an empty box. Claude Code leaves that tab's name alone. Tabs you open yourself stay plain and read **Claude Code**. |
 | **Open project folder** | Opens this session's folder in File Explorer. |
 | **Today's report** | Claude's time, type of work, and usage by day, week, month, year, or all time. Also \`/report\`. A request that changed files counts as Building. Time Claude waits on your answers isn't counted as work. Work from before the toolkit started counting comes from past session files; its cost is estimated from tokens and model prices. Tokens and cost include helper agents. **API cost** is what the period's work would cost at API prices, which your plan doesn't bill, then the total since the toolkit's first day; each type of work shows its share, and the Year and All time tabs list each month with a running total. The estimate check line compares that estimate with Claude Code's own cost for past sessions. |
 | **Clear** | Starts a fresh conversation in this tab, with the same folder and model. Press it twice: the first press asks **Sure?** |
@@ -2458,10 +2458,15 @@ export const register: Register = (on, options) => {
     // The swatches with a cell after each, each this many cells wide, then the longest color name.
     const swatchRow = (cells: number) =>
       PROJECT_COLORS.length * (cells + 1) + Math.max(...PROJECT_COLORS.map(c => c.label.length))
-    // The title row's right end: the version where it fits, then the ? and ▾ buttons.
+    // The title row's right end: New tab (Batch 59) and the version where they fit, then the ? and ▾ buttons. Where
+    // New tab doesn't fit there, it goes back to the Session row.
+    const tabLaunch = LAUNCHES.find(l => l.key === 'tab')
+    const tabCells = tabLaunch ? 2 + tabLaunch.label.length + 2 : 0
+    const isTabOnTitle = tabLaunch != null && inner >= TITLE.length + 1 + tabCells + TITLE_BUTTONS
     const versionCells = version !== null ? `v${version}`.length + 2 : 0
-    const isVersionOnTitle = version !== null && inner >= TITLE.length + 1 + versionCells + TITLE_BUTTONS
-    const titleRest = (isVersionOnTitle ? versionCells : 0) + TITLE_BUTTONS
+    const isVersionOnTitle =
+      version !== null && inner >= TITLE.length + 1 + (isTabOnTitle ? tabCells : 0) + versionCells + TITLE_BUTTONS
+    const titleRest = (isTabOnTitle ? tabCells : 0) + (isVersionOnTitle ? versionCells : 0) + TITLE_BUTTONS
     // The colors sit on the title row where they fit whole with their name. Otherwise they get a row of their own,
     // where they slim to two cells where three don't fit, and drop the name where that still doesn't.
     const isColorOnTitle = inner >= TITLE.length + 2 + LABEL_WIDTH + swatchRow(3) + 1 + titleRest
@@ -2488,19 +2493,27 @@ export const register: Register = (on, options) => {
     const rightWidth = rightOf(effortChips)
     const isSideBySide = ROW_LABEL + chipsWidth(modelChips) + GROUP_GAP + rightWidth <= inner
     const leftRoom = isSideBySide ? inner - GROUP_GAP - rightWidth : inner
+    // New tab lines up with the settings' controls below it (Batch 59) where the rows sit side by side and the title
+    // row has the room, colors and all.
+    const alignedRest = rightWidth - RIGHT_LABEL
+    const isTabAligned =
+      isTabOnTitle &&
+      isSideBySide &&
+      alignedRest > titleRest &&
+      inner >= (isColorOnTitle ? TITLE.length + 2 + LABEL_WIDTH + swatchRow(3) + 1 : TITLE.length + 1) + alignedRest
     // A row's left side: its label and first group, then each group after a gap.
     const leftWidth = (widths: number[]) => ROW_LABEL + widths.reduce((n, w) => n + w + GROUP_GAP, -GROUP_GAP)
     const buttonCells = (label: string) => 2 + label.length
-    const sessionLaunches = LAUNCHES.filter(l => l.key === 'start' || l.key === 'tab')
-    const toolLaunches = LAUNCHES.filter(l => !sessionLaunches.includes(l))
+    const sessionLaunches = LAUNCHES.filter(l => l.key === 'start' || (l.key === 'tab' && !isTabOnTitle))
+    const toolLaunches = LAUNCHES.filter(l => l.key !== 'start' && l.key !== 'tab')
     const versionTail = version !== null && !isVersionOnTitle ? [`v${version}`.length] : []
     // Tools: the full names where the row fits them, then "Open folder", then the short names. Past that it wraps.
     const toolsWith = (name: (l: Launch) => string) => leftWidth([...toolLaunches.map(l => buttonCells(name(l))), ...versionTail])
     const midName = (l: Launch) => l.mid ?? l.label
     const toolName: (l: Launch) => string =
       toolsWith(l => l.label) <= leftRoom ? l => l.label : toolsWith(midName) <= leftRoom ? midName : l => l.short
-    // Session: Start session, New tab, Clear, and Compact, short where the full names don't fit. A first press on
-    // Clear reads "Sure? Clear", or "Sure?" where that doesn't fit.
+    // Session: Start session, New tab where the title row has no room for it, Clear, and Compact, short where the full
+    // names don't fit. A first press on Clear reads "Sure? Clear", or "Sure?" where that doesn't fit.
     const sessionWith = (name: (l: Launch) => string, clear: string) =>
       leftWidth([...sessionLaunches.map(l => buttonCells(name(l))), buttonCells(clear), buttonCells('Compact')])
     const sessionName: (l: Launch) => string = sessionWith(l => l.label, 'Clear') <= leftRoom ? l => l.label : l => l.short
@@ -3305,10 +3318,15 @@ export const register: Register = (on, options) => {
               </Text>
               {colors !== null && isColorOnTitle ? colors(3, true) : null}
             </Box>
-            <Box gap={2} flexShrink={0}>
-              {isVersionOnTitle ? <Text dimColor>v{version}</Text> : null}
-              <Button key="help" label="?" plain onPress={() => openHelp($)} />
-              <Button key="minimize" label="▾" plain onPress={() => setControlsOpen($, false)} />
+            <Box gap={2} flexShrink={0} width={isTabAligned ? alignedRest : undefined} justifyContent="space-between">
+              {isTabOnTitle && tabLaunch
+                ? launchButton(tabLaunch.key, tabLaunch.icon, tabLaunch.color, tabLaunch.label, () => launch($, tabLaunch.key))
+                : null}
+              <Box gap={2} flexShrink={0}>
+                {isVersionOnTitle ? <Text dimColor>v{version}</Text> : null}
+                <Button key="help" label="?" plain onPress={() => openHelp($)} />
+                <Button key="minimize" label="▾" plain onPress={() => setControlsOpen($, false)} />
+              </Box>
             </Box>
           </Box>
           {boxRow(
