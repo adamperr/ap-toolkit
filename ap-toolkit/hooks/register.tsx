@@ -164,7 +164,7 @@ const HELP = `**AP Toolkit** puts the things you'd otherwise type on buttons.
 | **Motion** | While Claude works, a new or changed part lights up briefly, numbers count up, bars fill smoothly, and ◆ beats. |
 | **Model** | Switches Claude's model. A pick made while Claude works applies when it finishes. |
 | **Effort** | How hard Claude thinks. Grayed out on models that don't use it. |
-| **Color** | This project's color, marked ✓, on its name in the strip, on tabs **New tab** opens, and on its entry in Windows Terminal's menu. Each project gets one of 12 on its own, the one fewest projects have; press a swatch to change it. Other tabs open in this project change when they restart. Outside a project folder, it's the color of the folder Claude Code started in. |
+| **Color** | This project's color, marked ✓, on its name in the strip, on tabs **New tab** opens, and on its entry in Windows Terminal's menu. Those tabs also get a dark background in the color, and text you select there is highlighted in it. Each project gets one of 12 on its own, the one fewest projects have; press a swatch to change it. The project's open tabs that **New tab** or the menu opened change with it, in about a second. A tab you opened by hand keeps its look, and another tab's strip changes when that tab restarts. Outside a project folder, it's the color of the folder Claude Code started in. |
 | **Time in the box** | The controls box's **TIME** row: this session's time. **Claude** is your requests from Enter to done, less the time Claude waited on your answers, which shows as **waited on you**. **helpers** adds up each helper's working time; helpers run side by side, so it can pass the clock. /clear starts it over. Today's report keeps helper time too. |
 | **Terminal's menu** | Each project folder the toolkit has seen has an entry in the **∨** menu next to Windows Terminal's **+**. It opens a tab in that folder, named for the project and in its color, with Claude running. A new project or color shows after Terminal restarts. **Terminal menu** lists them all, to remove one or add it back. |
 | **Terminal menu** | Lists each project in Windows Terminal's **∨** menu, with **Remove** next to it. A removed project stays out of the menu, even when Claude starts there again, until you press **Add back**. Terminal shows a change the next time it starts. A project whose folder is gone leaves the menu by itself. |
@@ -255,26 +255,57 @@ export const EFFORTS = [
 // A project's color, on its name in the strip, on tabs New tab opens, and on its entry in Windows Terminal's menu.
 // They skip green, amber, and red, which say how full a bar is; orange, which is Claude's; violet, which is Claude
 // Code's "accept edits" and the Effort chip's; and hot pink, which is shell mode's.
+// `bg` is the background of a tab the toolkit opens: the color at 22% of its brightness (Batch 60, option B).
 export const PROJECT_COLORS = [
-  { key: 'teal', label: 'Teal', hex: '#2EC4B6' },
-  { key: 'sky', label: 'Sky', hex: '#4CB4F0' },
-  { key: 'ice', label: 'Ice', hex: '#A8EEF5' },
-  { key: 'blue', label: 'Blue', hex: '#7B93FF' },
-  { key: 'navy', label: 'Navy', hex: '#4A6FE3' },
-  { key: 'lavender', label: 'Lavender', hex: '#D6C8FF' },
-  { key: 'magenta', label: 'Magenta', hex: '#E07BE0' },
-  { key: 'plum', label: 'Plum', hex: '#B5609A' },
-  { key: 'rose', label: 'Rose', hex: '#F5A3BF' },
-  { key: 'sand', label: 'Sand', hex: '#D9C79C' },
-  { key: 'silver', label: 'Silver', hex: '#C9CED6' },
-  { key: 'slate', label: 'Slate', hex: '#8A99B0' },
+  { key: 'teal', label: 'Teal', hex: '#2EC4B6', bg: '#0A2B28' },
+  { key: 'sky', label: 'Sky', hex: '#4CB4F0', bg: '#112835' },
+  { key: 'ice', label: 'Ice', hex: '#A8EEF5', bg: '#253436' },
+  { key: 'blue', label: 'Blue', hex: '#7B93FF', bg: '#1B2038' },
+  { key: 'navy', label: 'Navy', hex: '#4A6FE3', bg: '#101832' },
+  { key: 'lavender', label: 'Lavender', hex: '#D6C8FF', bg: '#2F2C38' },
+  { key: 'magenta', label: 'Magenta', hex: '#E07BE0', bg: '#311B31' },
+  { key: 'plum', label: 'Plum', hex: '#B5609A', bg: '#281522' },
+  { key: 'rose', label: 'Rose', hex: '#F5A3BF', bg: '#36242A' },
+  { key: 'sand', label: 'Sand', hex: '#D9C79C', bg: '#302C22' },
+  { key: 'silver', label: 'Silver', hex: '#C9CED6', bg: '#2C2D2F' },
+  { key: 'slate', label: 'Slate', hex: '#8A99B0', bg: '#1E2227' },
 ]
 // A color that left the list, and the one its projects move to.
 const RETIRED_COLORS: Record<string, string> = { violet: 'lavender' }
+// A color's Windows Terminal color scheme, which gives a tab its background.
+export const schemeName = (label: string) => `AP Toolkit ${label}`
+// The text colors every scheme keeps: Windows Terminal's built-in Dark+. Terminal ignores a scheme that leaves any out.
+const SCHEME_TEXT = {
+  foreground: '#CCCCCC',
+  cursorColor: '#808080',
+  black: '#000000',
+  red: '#CD3131',
+  green: '#0DBC79',
+  yellow: '#E5E510',
+  blue: '#2472C8',
+  purple: '#BC3FBC',
+  cyan: '#11A8CD',
+  white: '#E5E5E5',
+  brightBlack: '#666666',
+  brightRed: '#F14C4C',
+  brightGreen: '#23D18B',
+  brightYellow: '#F5F543',
+  brightBlue: '#3B8EEA',
+  brightPurple: '#D670D6',
+  brightCyan: '#29B8DB',
+  brightWhite: '#E5E5E5',
+}
 // Windows Terminal reads every JSON file in this folder under %LOCALAPPDATA% as a "fragment" that adds profiles to its
 // ∨ menu. Deleting the folder removes them.
 const FRAGMENT_DIR = 'Microsoft\\Windows Terminal\\Fragments\\AP Toolkit'
 const FRAGMENT_FILE = 'projects.json'
+// Where Windows Terminal keeps its own settings file under %LOCALAPPDATA%: the Store app, its Preview, and an install
+// outside the Store. The toolkit reads it and sets its "last changed" time, and never changes what's in it.
+const TERMINAL_SETTINGS = [
+  'Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState\\settings.json',
+  'Packages\\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\\LocalState\\settings.json',
+  'Microsoft\\Windows Terminal\\settings.json',
+]
 // The longest project name the strip shows whole; a longer one is cut with "…".
 const NAME_MAX = 20
 
@@ -1545,13 +1576,39 @@ async function openReport($: EngineInterface) {
 }
 
 // Opens a Windows Terminal tab in this folder running a fresh Claude session, with an empty box. In a project folder,
-// the tab takes the project's color.
+// the tab takes the project's color and its background. It names the project's own entry in Windows Terminal's menu:
+// left to itself, Terminal matches the command to the first entry that runs the same script, and the tab takes that
+// project's background the next time Terminal reloads its settings. An id Terminal doesn't know does no harm.
+// Where Terminal has the entry, the entry alone colors the tab, so a later press in the Color row recolors it. Where
+// it doesn't, the color and background ride on the command, and that tab keeps them until it closes.
 async function newTab($: EngineInterface) {
   const cwd = await $.session.cwd()
   const project = await read($, projectA)
-  const hex = PROJECT_COLORS.find(c => c.key === project?.color)?.hex
-  const color = hex === undefined ? [] : ['--tabColor', hex]
-  await $.process.run(['wt.exe', '-w', '0', 'new-tab', '-d', cwd, ...color, ...POWERSHELL, `${$.plugin.root}/scripts/new-tab.ps1`])
+  const found = PROJECT_COLORS.find(c => c.key === project?.color)
+  let look: string[] = []
+  if (found !== undefined && project != null) {
+    const guid = profileGuid(project.dir)
+    look = (await terminalHas($, guid))
+      ? ['--profile', guid]
+      : ['--profile', guid, '--tabColor', found.hex, '--colorScheme', schemeName(found.label)]
+  }
+  await $.process.run(['wt.exe', '-w', '0', 'new-tab', '-d', cwd, ...look, ...POWERSHELL, `${$.plugin.root}/scripts/new-tab.ps1`])
+}
+
+// Whether Windows Terminal has a project's entry: the toolkit's menu file lists it, and Terminal's own settings file
+// names it, which Terminal does once it has read the entry.
+async function terminalHas($: EngineInterface, guid: string): Promise<boolean> {
+  try {
+    const appData = await $.env.get('LOCALAPPDATA')
+    if (!appData) return false
+    const menu = await $.fs.read(`${appData}\\${FRAGMENT_DIR}\\${FRAGMENT_FILE}`)
+    if (!menu.includes(guid)) return false
+    for (const file of TERMINAL_SETTINGS) {
+      const text = await $.fs.read(`${appData}\\${file}`).catch(() => null)
+      if (text !== null) return text.includes(guid)
+    }
+  } catch {}
+  return false
 }
 
 let clearTimer: Timer | null = null
@@ -1846,18 +1903,25 @@ export function profileGuid(dir: string): string {
 }
 
 // The fragment file Windows Terminal reads: one profile per project, named for its folder, that opens a tab there in
-// the project's color and starts Claude with New tab's script. Sorted by name, as the menu lists them.
+// the project's color and starts Claude with New tab's script. Sorted by name, as the menu lists them. It also holds
+// one color scheme per color, for these profiles and for New tab: the color's background, its text-selection
+// highlight, and Dark+'s text colors.
 export function menuText(projects: readonly { dir: string; color: string }[], script: string): string {
+  const schemes = PROJECT_COLORS.map(c => ({ name: schemeName(c.label), background: c.bg, selectionBackground: c.hex, ...SCHEME_TEXT }))
   const profiles = projects
-    .map(p => ({
-      guid: profileGuid(p.dir),
-      name: p.dir.split(/[\\/]/).pop() || p.dir,
-      commandline: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${script}"`,
-      startingDirectory: p.dir,
-      tabColor: PROJECT_COLORS.find(c => c.key === currentColor(p.color))?.hex,
-    }))
+    .map(p => {
+      const color = PROJECT_COLORS.find(c => c.key === currentColor(p.color))
+      return {
+        guid: profileGuid(p.dir),
+        name: p.dir.split(/[\\/]/).pop() || p.dir,
+        commandline: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${script}"`,
+        startingDirectory: p.dir,
+        tabColor: color?.hex,
+        colorScheme: color === undefined ? undefined : schemeName(color.label),
+      }
+    })
     .sort((a, b) => a.name.localeCompare(b.name))
-  return `${JSON.stringify({ profiles }, null, 2)}\n`
+  return `${JSON.stringify({ schemes, profiles }, null, 2)}\n`
 }
 
 // The project folders the toolkit has seen that are still on disk, with their colors: what Windows Terminal's menu can
@@ -1889,7 +1953,9 @@ async function menuProjects($: EngineInterface): Promise<{ key: string; dir: str
 const menuRemoved = async ($: EngineInterface) => ((await $.store.get('menuRemoved')) ?? []) as string[]
 
 // Keeps Windows Terminal's menu in step with the project folders the toolkit has seen and their colors, leaving out
-// those removed in the Terminal menu pane. Written only when it changes.
+// those removed in the Terminal menu pane. Written only when it changes. Terminal reads the file only when its own
+// settings file changes, so a script then sets that file's "last changed" time. Terminal reloads, and gives the new
+// colors to the tabs already open from these entries.
 async function writeMenu($: EngineInterface) {
   try {
     const appData = await $.env.get('LOCALAPPDATA')
@@ -1900,7 +1966,10 @@ async function writeMenu($: EngineInterface) {
     const text = menuText(projects, script)
     const path = `${appData}\\${FRAGMENT_DIR}\\${FRAGMENT_FILE}`
     const old = await $.fs.read(path).catch(() => null)
-    if (old !== text && (old !== null || projects.length > 0)) await $.fs.write(path, text)
+    if (old !== text && (old !== null || projects.length > 0)) {
+      await $.fs.write(path, text)
+      await $.process.run([...POWERSHELL, `${$.plugin.root}/scripts/reload-terminal.ps1`], { timeoutMs: 20_000 })
+    }
   } catch {}
 }
 
