@@ -57,6 +57,7 @@ const menuA = atom({ plugin: 'ap-toolkit', key: 'menu' } as const, null)
 const remoteA = atom({ plugin: 'ap-toolkit', key: 'remote' } as const, null)
 const NO_TIME: ToolkitTime = { claudeMs: 0, helperMs: 0, waitMs: 0 }
 const timeA = atom({ plugin: 'ap-toolkit', key: 'time' } as const, NO_TIME)
+const tabLitA = atom({ plugin: 'ap-toolkit', key: 'tabLit' } as const, false)
 
 // The wrap-up nudge shows once context or the 5-hour limit reaches these, and again after it drops back and returns.
 const NUDGE_CONTEXT = 75
@@ -173,7 +174,7 @@ const HELP = `**AP Toolkit** puts the things you'd otherwise type on buttons.
 | **Remote Control** | Claude Code's own **Enable Remote Control for all sessions** setting. On, every tab you open from then on connects by itself, so you can pick up any session in the Claude app on your phone or at claude.ai/code, and this tab connects right away. A tab that was already open connects when it restarts. Off stops new tabs from connecting; a connected tab stays connected until you close it. While a session is connected, its conversation is stored on Anthropic's servers. Your PC must stay awake with the tab open. The row hides where Remote Control isn't available or your organization locks it. |
 | **On / Off pills** | Each setting sits in the box's right-hand column with its pill. Press the pill to switch it; it's green while on. |
 | **Start session** | Asks Claude to read the project map and tell you where things stand. |
-| **New tab** | At the top right of the controls box, left of the version (on the **SESSION** row in a narrow window). Opens a Windows Terminal tab in this folder, named for the project and in its color, and starts a fresh Claude session there, with an empty box. Claude Code leaves that tab's name alone. Tabs you open yourself stay plain and read **Claude Code**. |
+| **New tab** | At the top right of the controls box, left of the version (on the **SESSION** row in a narrow window). Opens a Windows Terminal tab in this folder, named for the project and in its color, and starts a fresh Claude session there, with an empty box. After a wrap-up (a reply with a line that starts **Memory updated.**), its highlight blinks for a minute to point you to the next session; a press or a new message stops it. Claude Code leaves that tab's name alone. Tabs you open yourself stay plain and read **Claude Code**. |
 | **Open project folder** | Opens this session's folder in File Explorer. |
 | **Today's report** | Claude's time, type of work, and usage by day, week, month, year, or all time. Also \`/report\`. A request that changed files counts as Building. Time Claude waits on your answers isn't counted as work. Work from before the toolkit started counting comes from past session files; its cost is estimated from tokens and model prices. Tokens and cost include helper agents. **API cost** is what the period's work would cost at API prices, which your plan doesn't bill, then the total since the toolkit's first day; each type of work shows its share, and the Year and All time tabs list each month with a running total. The estimate check line compares that estimate with Claude Code's own cost for past sessions. |
 | **Clear** | Starts a fresh conversation in this tab, with the same folder and model. Press it twice: the first press asks **Sure?** |
@@ -220,6 +221,11 @@ const KEEP_ROWS = ['AskUserQuestion', 'ExitPlanMode']
 const FRAME_MS = 200
 const FLASH_MS = 700
 const TWEEN_MS = 600
+// After a wrap-up (Batch 61), New tab's highlight blinks on and off every TAB_BLINK_MS for TAB_FLASH_MS, to point to
+// the next session. A wrap-up's reply has a line that starts "Memory updated." (the global rules' wrap-up line).
+const TAB_FLASH_MS = 60_000
+const TAB_BLINK_MS = 500
+const WRAP_DONE = /^[*_\s]*Memory updated\./im
 // The shine that sweeps the current step: it takes this many frames more than the step's cells to come round, and
 // lightens the cell it's on and, less, the cells beside it.
 const SHINE_REST = 5
@@ -1629,10 +1635,36 @@ async function pressClear($: EngineInterface, isNudge = false) {
   await launch($, 'clear')
 }
 
+let tabTimer: Timer | null = null
+
+// After a wrap-up, New tab's highlight blinks for TAB_FLASH_MS (Batch 61). A press on it or a new message stops it.
+// The timer starts before the first await, so a stop that comes while it's lighting up still finds it.
+async function flashTab($: EngineInterface) {
+  tabTimer?.cancel()
+  let blinks = 0
+  tabTimer = $.clock.every(TAB_BLINK_MS, () => {
+    blinks += 1
+    if (blinks * TAB_BLINK_MS >= TAB_FLASH_MS) void stopTabFlash($)
+    else void update($, tabLitA, () => blinks % 2 === 0).catch(() => {})
+  })
+  await update($, tabLitA, () => true)
+}
+
+async function stopTabFlash($: EngineInterface) {
+  tabTimer?.cancel()
+  tabTimer = null
+  try {
+    await update($, tabLitA, () => false)
+  } catch {}
+}
+
 async function launch($: EngineInterface, key: string) {
   try {
     if (key === 'start') await $.prompt.submit({ text: START_PROMPT, asUser: true })
-    if (key === 'tab') await newTab($)
+    if (key === 'tab') {
+      await stopTabFlash($)
+      await newTab($)
+    }
     if (key === 'folder') await $.process.run(['explorer.exe', await $.session.cwd()])
     if (key === 'report') await openReport($)
     if (key === 'menu') await openMenu($)
@@ -2100,6 +2132,7 @@ export const register: Register = (on, options) => {
   stripTimer = null
   clearTimer = null
   stopTimer = null
+  tabTimer = null
   tweens.clear()
   const rate = typeof options.hourlyRate === 'number' && options.hourlyRate > 0 ? options.hourlyRate : DEFAULT_RATE
   const isAlerting = options.needsYouAlerts !== false
@@ -2115,6 +2148,8 @@ export const register: Register = (on, options) => {
       await update($, helperModeA, () => helperMode)
       await update($, clearArmedA, () => false)
       await update($, stopArmedA, () => null)
+      // A /clear starts the session over in the same module, so a blink still going stops here too.
+      await stopTabFlash($)
       // A reload mid-turn keeps the run in $.state; its clock starts again.
       if ((await read($, runA)) != null) startTicker($)
       const noEffort = await $.store.get('noEffort')
@@ -2226,6 +2261,8 @@ export const register: Register = (on, options) => {
       })
       return next(e)
     }
+    // A new message stops New tab's blink after a wrap-up (Batch 61).
+    await stopTabFlash($)
     await clearWork($)
     // A backstop for a folder move that came with no CwdChanged event.
     await recheckFolder($)
@@ -2325,6 +2362,7 @@ export const register: Register = (on, options) => {
         await update($, doneA, () => done)
         await update($, runA, () => null)
         await update($, peekA, () => false)
+        if (!e.isAborted && WRAP_DONE.test(e.answer)) await flashTab($)
         if (isAlerting && !e.isAborted && e.durationMs >= LONG_RUN_MS) {
           // The alert keeps Claude Code's own figure, which also decides whether the request ran long enough.
           alertLater($, `Claude finished. ${doneText({ ...done, tookMs: e.durationMs }).replace(/^\S+ /, '')}.`)
@@ -2504,6 +2542,7 @@ export const register: Register = (on, options) => {
     const projectColor = PROJECT_COLORS.find(c => c.key === project?.color)
     const remote = await read($, remoteA)
     const time = (await read($, timeA)) ?? NO_TIME
+    const isTabLit = (await read($, tabLitA)) === true
     const { Box, Button, Text } = $.ui.resolve(e)
     // The Claude app draws each Button as its own button and drops a fill on the Text inside it, so there a filled
     // Button sits on a Box that carries the fill. The terminal draws the fill on the Text as written.
@@ -3345,12 +3384,21 @@ export const register: Register = (on, options) => {
           </Text>
         </Button>,
       )
-    // A launch button: its icon in its color, then its name.
-    const launchButton = (key: string, icon: string, color: string, name: string, onPress: () => void) => (
-      <Box flexShrink={0}>
-        <Button key={`launch-${key}`} plain onPress={onPress}>
-          <Text color={color}>{icon}</Text> {name}
-        </Button>
+    // A launch button: its icon in its color, then its name. Lit, it draws as it does under the pointer (Batch 61).
+    const launchButton = (key: string, icon: string, color: string, name: string, onPress: () => void, isLit = false) => (
+      // In the app the fill goes on this Box, so a blink doesn't change the tree around the Button.
+      <Box flexShrink={0} backgroundColor={isApp && isLit ? 'subtle' : undefined}>
+        {isLit ? (
+          <Button key={`launch-${key}`} plain onPress={onPress}>
+            <Text inverse>
+              <Text color={color}>{icon}</Text> {name}
+            </Text>
+          </Button>
+        ) : (
+          <Button key={`launch-${key}`} plain onPress={onPress}>
+            <Text color={color}>{icon}</Text> {name}
+          </Button>
+        )}
       </Box>
     )
     // One of the box's rows: the gray label and first group held together, the other groups after a gap, wrapping
@@ -3389,7 +3437,14 @@ export const register: Register = (on, options) => {
             </Box>
             <Box gap={2} flexShrink={0} width={isTabAligned ? alignedRest : undefined} justifyContent="space-between">
               {isTabOnTitle && tabLaunch
-                ? launchButton(tabLaunch.key, tabLaunch.icon, tabLaunch.color, tabLaunch.label, () => launch($, tabLaunch.key))
+                ? launchButton(
+                    tabLaunch.key,
+                    tabLaunch.icon,
+                    tabLaunch.color,
+                    tabLaunch.label,
+                    () => launch($, tabLaunch.key),
+                    isTabLit,
+                  )
                 : null}
               <Box gap={2} flexShrink={0}>
                 {isVersionOnTitle ? <Text dimColor>v{version}</Text> : null}
@@ -3432,7 +3487,9 @@ export const register: Register = (on, options) => {
           {boxRow(
             'SESSION',
             [
-              ...sessionLaunches.map(l => launchButton(l.key, l.icon, l.color, sessionName(l), () => launch($, l.key))),
+              ...sessionLaunches.map(l =>
+                launchButton(l.key, l.icon, l.color, sessionName(l), () => launch($, l.key), l.key === 'tab' && isTabLit),
+              ),
               ...FRESH.map(f =>
                 launchButton(f.key, f.icon, f.color, f.key === 'clear' ? clearLabel : f.label, () =>
                   f.key === 'clear' ? pressClear($) : launch($, f.key),

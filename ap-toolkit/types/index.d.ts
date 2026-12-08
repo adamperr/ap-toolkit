@@ -220,6 +220,7 @@ declare module 'claude-code' {
       menu: ToolkitMenuEntry[] | null
       remote: boolean | null
       time: ToolkitTime
+      tabLit: boolean
     }
   }
 }
