@@ -45,7 +45,7 @@ export type ToolkitShell = {
 // (`$.session.usage().startedAt`; /clear starts it over).
 export type ToolkitCostSeen = { usd: number; since: number }
 
-// One Eastern day of Today's report, kept in $.store as `day:YYYY-MM-DD:<session>` live and `day:YYYY-MM-DD:past`
+// One local day of Today's report, kept in $.store as `day:YYYY-MM-DD:<session>` live and `day:YYYY-MM-DD:past`
 // backfilled. Tokens in are new ones; `tokensCached` is what Claude re-read from cache. Tokens and cost include
 // helper agents (backfilled from version 4 on). `ms` leaves out the time Claude waited on the person's answers, kept
 // in `waitMs`. `helperMs` adds up helper agents' working time (from Batch 56), which runs beside Claude's, so it can
@@ -158,6 +158,10 @@ export type ToolkitTime = { claudeMs: number; helperMs: number; waitMs: number }
 // Which model helper agents run on: picked per task, Haiku, or Claude's own.
 export type ToolkitHelperMode = 'lowest' | 'fast' | 'same'
 
+// The system the session runs on (Batch 62). It decides which launch buttons and Help rows show, and how folders are
+// walked. Linux inside Windows (WSL) counts as Linux.
+export type ToolkitSystem = 'windows' | 'mac' | 'linux'
+
 // The project this session is in: its folder's name, the folder, and its color's key. Colors are kept in $.store as
 // `projectColors`, keyed by the folder in lowercase. Outside a project folder, it's the folder Claude Code started in,
 // and `isOutside` is true.
@@ -221,6 +225,7 @@ declare module 'claude-code' {
       remote: boolean | null
       time: ToolkitTime
       tabLit: boolean
+      system: ToolkitSystem
     }
   }
 }

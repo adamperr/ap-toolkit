@@ -1,6 +1,6 @@
 {
   "name": "ap-toolkit",
-  "version": "0.1.61",
+  "version": "0.1.64",
   "description": "A clickable panel above the prompt: model, effort, helpers, Clean View, launch buttons, and Help, plus a status row and Today's report.",
   "author": { "name": "Adam Perreault" },
   "types": "./types/index.d.ts",
@@ -14,8 +14,27 @@
     "needsYouAlerts": {
       "type": "boolean",
       "title": "\"Needs you\" alerts",
-      "description": "A Windows notification when Claude asks something or finishes a request of 2 minutes or more.",
+      "description": "A notification when Claude asks something or finishes a request of 2 minutes or more.",
       "default": true
+    },
+    "clock": {
+      "type": "string",
+      "title": "Clock",
+      "description": "How times read: 3:10 PM or 15:10. They follow this computer's time zone.",
+      "options": ["12-hour", "24-hour"],
+      "default": "12-hour"
+    },
+    "startMessage": {
+      "type": "string",
+      "title": "Start session message",
+      "description": "What the Start session button asks Claude.",
+      "default": "Start the session: read the project map (\"Resume here\" and \"Waiting on you\"), or the README and recent Git history if there's no map, and tell me where things stand and the next step."
+    },
+    "wrapUpLine": {
+      "type": "string",
+      "title": "Wrap-up line",
+      "description": "New tab blinks after a reply with a line that starts with these words. Clear it to turn the blink off. Windows only for now.",
+      "default": "Memory updated."
     }
   }
 }

@@ -17,6 +17,7 @@ import type {
   ToolkitReport,
   ToolkitRun,
   ToolkitShell,
+  ToolkitSystem,
   ToolkitTime,
   ToolkitTodo,
 } from '../types'
@@ -58,6 +59,7 @@ const remoteA = atom({ plugin: 'ap-toolkit', key: 'remote' } as const, null)
 const NO_TIME: ToolkitTime = { claudeMs: 0, helperMs: 0, waitMs: 0 }
 const timeA = atom({ plugin: 'ap-toolkit', key: 'time' } as const, NO_TIME)
 const tabLitA = atom({ plugin: 'ap-toolkit', key: 'tabLit' } as const, false)
+const systemA = atom({ plugin: 'ap-toolkit', key: 'system' } as const, 'windows')
 
 // The wrap-up nudge shows once context or the 5-hour limit reaches these, and again after it drops back and returns.
 const NUDGE_CONTEXT = 75
@@ -74,6 +76,20 @@ const ALERT_TITLE = 'Claude needs you'
 const ASKING_NOTICES = ['permission_prompt', 'elicitation_dialog']
 // How the toolkit runs its scripts in scripts\: Windows PowerShell, no profile, this run only.
 const POWERSHELL = ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File']
+// Every Mac has this file, and Linux doesn't.
+const MAC_FILE = '/System/Library/CoreServices/SystemVersion.plist'
+// The Mac's own tools, at the paths every Mac has them (Batch 64): one opens a folder in Finder, and one shows a
+// notification. The alert's title and text go in as arguments, never as part of the script, so their quotes can't run.
+// The word before them ends the tool's own options, so a title that starts with a dash isn't read as one.
+const MAC_OPEN = '/usr/bin/open'
+const MAC_NOTIFY = [
+  '/usr/bin/osascript',
+  '-e', 'on run argv',
+  '-e', 'display notification (item 3 of argv) with title (item 2 of argv)',
+  '-e', 'end run',
+  'alert',
+]
+const NO_TERMINAL = "New tab couldn't find Windows Terminal, which it opens in. It's free in the Microsoft Store."
 
 // Clear, and Stop on a helper's card, count a second press within this long of the first.
 const CLEAR_ARM_MS = 5_000
@@ -136,22 +152,27 @@ export const LAUNCHES = [
   { key: 'menu', label: 'Terminal menu', short: 'Menu', icon: '▦', color: 'planMode' },
 ]
 type Launch = (typeof LAUNCHES)[number]
+// What the box leaves out where the toolkit can't do it: New tab and Terminal menu need Windows Terminal (Batch 62), and
+// Open project folder knows File Explorer and, since Batch 64, the Mac's Finder.
+const LEFT_OUT: Record<ToolkitSystem, readonly string[]> = { windows: [], mac: ['tab', 'menu'], linux: ['tab', 'folder', 'menu'] }
+const launchesOn = (system: ToolkitSystem): Launch[] => LAUNCHES.filter(l => !LEFT_OUT[system].includes(l.key))
 // The slot after the Launch list holds these two side by side, for a long conversation.
 export const FRESH = [
   { key: 'clear', label: 'Clear', icon: '○', color: 'suggestion' },
   { key: 'compact', label: 'Compact', icon: '≡', color: 'suggestion' },
 ]
 
+// What Start session asks, unless the person set their own message (Batch 63). plugin.json's default says the same.
 export const START_PROMPT =
-  'Start the session: read the project map ("Resume here" and "Waiting on you") and tell me where things stand ' +
-  'and the next step.'
+  'Start the session: read the project map ("Resume here" and "Waiting on you"), or the README and recent Git ' +
+  "history if there's no map, and tell me where things stand and the next step."
 
 const HELP_PANE = 'help'
 const HELP = `**AP Toolkit** puts the things you'd otherwise type on buttons.
 
 | Row or button | What it does |
 | --- | --- |
-| **◆ Project name** | The strip's first line, above the prompt. It starts with this project's folder name, bold and in the project's color, or **Session** outside a project folder. Tokens are what Claude read new and wrote this session, helpers included; cache re-reads are left out, and Today's report still shows them. **At API prices** is Claude Code's own \`/cost\` figure: what the session would cost on the API, which your plan doesn't bill. **Context** is how full the conversation is. ◆ beats while Claude works. |
+| **◆ Project name** | The strip's first line, above the prompt. It starts with this project's folder name, bold and in the project's color. Outside a project folder, that's the folder Claude Code started in. Tokens are what Claude read new and wrote this session, helpers included; cache re-reads are left out, and Today's report still shows them. **At API prices** is Claude Code's own \`/cost\` figure: what the session would cost on the API, which your plan doesn't bill. **Context** is how full the conversation is. ◆ beats while Claude works. |
 | **Limits** | The strip's second line: how much of the 5-hour and weekly windows is left, and when each resets. When your pace would use up the 5-hour window before it resets, it says when, in amber, and still shows the reset time. Where the line is short of room, the notes get shorter so both windows stay on one line, and during a pace warning the week's reset time steps aside. |
 | **While Claude works** | The strip's first line keeps the session's tokens and cost and the model. Its second line holds the three bars together: the context bar (how full it is), then the 5-hour bar with its reset time and the week bar (how much is left). Context's token count and the week's reset time come back when Claude finishes. A pace warning turns the 5-hour figure amber until then. |
 | **Request clock** | While Claude works, **this request** on the strip's first line counts from when you pressed Enter. Where that line is short of room, it sits beside the bars (always, in the Claude app). After Claude finishes, **last request** keeps the total where the line has room; the **Done** line always has it. |
@@ -173,21 +194,61 @@ const HELP = `**AP Toolkit** puts the things you'd otherwise type on buttons.
 | **Clean View** | Hides tool output (reads, edits, and commands), so Claude's words stand out. Questions and plans for your OK stay. The work view above the strip shows either way. |
 | **Remote Control** | Claude Code's own **Enable Remote Control for all sessions** setting. On, every tab you open from then on connects by itself, so you can pick up any session in the Claude app on your phone or at claude.ai/code, and this tab connects right away. A tab that was already open connects when it restarts. Off stops new tabs from connecting; a connected tab stays connected until you close it. While a session is connected, its conversation is stored on Anthropic's servers. Your PC must stay awake with the tab open. The row hides where Remote Control isn't available or your organization locks it. |
 | **On / Off pills** | Each setting sits in the box's right-hand column with its pill. Press the pill to switch it; it's green while on. |
-| **Start session** | Asks Claude to read the project map and tell you where things stand. |
-| **New tab** | At the top right of the controls box, left of the version (on the **SESSION** row in a narrow window). Opens a Windows Terminal tab in this folder, named for the project and in its color, and starts a fresh Claude session there, with an empty box. After a wrap-up (a reply with a line that starts **Memory updated.**), its highlight blinks for a minute to point you to the next session; a press or a new message stops it. Claude Code leaves that tab's name alone. Tabs you open yourself stay plain and read **Claude Code**. |
+| **Start session** | Asks Claude to read the project map, or the README and recent Git history if there's no map, and tell you where things stand. To ask something else, change **Start session message** in \`/config\`. |
+| **New tab** | At the top right of the controls box, left of the version (on the **SESSION** row in a narrow window). Opens a Windows Terminal tab in this folder, named for the project and in its color, and starts a fresh Claude session there, with an empty box. After a wrap-up (a reply with a line that starts **Memory updated.**), its highlight blinks for a minute to point you to the next session; a press or a new message stops it. To get that line, add a rule to your CLAUDE.md, such as: When I say "wrap up," save your notes, then end with a line that reads Memory updated. To use other words, change **Wrap-up line** in \`/config\`; clear it to turn the blink off. Claude Code leaves that tab's name alone. Tabs you open yourself stay plain and read **Claude Code**. |
 | **Open project folder** | Opens this session's folder in File Explorer. |
-| **Today's report** | Claude's time, type of work, and usage by day, week, month, year, or all time. Also \`/report\`. A request that changed files counts as Building. Time Claude waits on your answers isn't counted as work. Work from before the toolkit started counting comes from past session files; its cost is estimated from tokens and model prices. Tokens and cost include helper agents. **API cost** is what the period's work would cost at API prices, which your plan doesn't bill, then the total since the toolkit's first day; each type of work shows its share, and the Year and All time tabs list each month with a running total. The estimate check line compares that estimate with Claude Code's own cost for past sessions. |
+| **Today's report** | Claude's time, type of work, and usage by day, week, month, year, or all time. Also \`/report\`. Days follow this computer's clock. A request that changed files counts as Building. Time Claude waits on your answers isn't counted as work. Work from before the toolkit started counting comes from past session files; its cost is estimated from tokens and model prices. Tokens and cost include helper agents. **API cost** is what the period's work would cost at API prices, which your plan doesn't bill, then the total since the toolkit's first day; each type of work shows its share, and the Year and All time tabs list each month with a running total. The estimate check line compares that estimate with Claude Code's own cost for past sessions. |
 | **Clear** | Starts a fresh conversation in this tab, with the same folder and model. Press it twice: the first press asks **Sure?** |
 | **Compact** | Claude summarizes the conversation so far and carries on from the summary, which frees up context. It reads the whole conversation once. A toast says when it's done. |
 | **▴ ▾** | **▴** at the right of the strip opens the controls box (model, effort, settings, launch buttons, and the session's time), and **▾** closes it. It remembers which. |
 | **Controls box** | Five rows: the title with the colors, then **MODEL** with **EFFORT**, **SESSION** with **CLEAN VIEW**, **TOOLS** with **HELPERS**, and **TIME** with **REMOTE**. Actions sit on the left; each setting sits in the right-hand column. In a narrow window or the Claude app, a row's setting wraps under its actions. While a model or effort switch waits, its note takes the Time row's left side. |
 | **Status row** | The end of the gray hint line under the prompt: model, effort, and helpers working. |
 | **"Needs you" alerts** | A Windows notification when Claude asks a question, wants a plan OK or a permission, or finishes a request that took 2 minutes or more. The title names the project, such as **ClaudeMods needs you**, or reads **Claude needs you** outside a project folder. Turn them off in \`/config\`. |
-| **⚠ Folder check** | Warns when a session starts outside a project folder (one with its own CLAUDE.md). **Got it** hides it for this session. The Claude app's spare sessions, which wait in a folder of their own until you pick one, get no warning, name, or color; the check runs again when the session moves to its folder. |
+| **⚠ Folder check** | Warns when a session starts outside a project folder: one with its own CLAUDE.md, or a Git folder. **Got it** hides it for this session. The Claude app's spare sessions, which wait in a folder of their own until you pick one, get no warning, name, or color; the check runs again when the session moves to its folder. |
 | **⚠ Wrap-up nudge** | Shows when context reaches 75% or the 5-hour limit reaches 85%, with **Compact** and **Clear**. **Not now** hides it until the reading drops and climbs back. It also shows when you come back after an hour away from a conversation over 50K tokens, since your next message rereads all of it at full price; **Not now** hides that one until your next hour away. |
 | **Version** | The dim number at the top right of the controls box, next to **?** and **▾** (at the end of the Tools row in a narrow window), such as v0.1.20: the second number is the major release, and the third is the batch in the project plan. A tab that shows an older number hasn't loaded the latest changes; restart it. |
 
-To change the report's hourly rate, open \`/config\`. Press **Esc** to close this help.`
+Times are in this computer's time zone. To switch to a 24-hour clock or change the report's hourly rate, open \`/config\`. Press **Esc** to close this help.`
+
+// Help's rows that read differently on a Mac and on Linux, by their first cell; null leaves the row out (Batch 62).
+const HELP_OFF_WINDOWS: Record<string, string | null> = {
+  '**Color**':
+    "This project's color, marked ✓, on its name in the strip. Each project gets one of 12 on its own, the one fewest projects have; press a swatch to change it. Another tab's strip changes when that tab restarts. Outside a project folder, it's the color of the folder Claude Code started in.",
+  "**Terminal's menu**": null,
+  '**Terminal menu**': null,
+  '**New tab**': null,
+  '**Open project folder**': null,
+  "**Today's report**":
+    "Claude's time, type of work, and usage by day, week, month, year, or all time. Also `/report`. Days follow this computer's clock. A request that changed files counts as Building. Time Claude waits on your answers isn't counted as work. Counting starts the first time the toolkit runs; filling in earlier days works only on Windows for now. Tokens and cost include helper agents. **API cost** is what the period's work would cost at API prices, which your plan doesn't bill, then the total since the toolkit's first day; each type of work shows its share, and the Year and All time tabs list each month with a running total.",
+  '**"Needs you" alerts**':
+    'A notification when Claude asks a question, wants a plan OK or a permission, or finishes a request that took 2 minutes or more. It comes from your terminal, so it shows in iTerm2, Ghostty, and Kitty; other terminals ring their bell or show nothing for now. The title names the project, or reads **Claude needs you** outside a project folder. Turn them off in `/config`.',
+}
+
+// The rows a Mac has of its own (Batch 64).
+const HELP_ON_MAC: Record<string, string | null> = {
+  ...HELP_OFF_WINDOWS,
+  '**Open project folder**': "Opens this session's folder in Finder.",
+  '**"Needs you" alerts**':
+    'A notification when Claude asks a question, wants a plan OK or a permission, or finishes a request that took 2 minutes or more. iTerm2, Ghostty, and Kitty show it themselves. In other terminals, such as Terminal, your Mac shows it under the name **Script Editor**. If none show, open **System Settings** > **Notifications** > **Script Editor** and allow them. If Script Editor isn\'t in that list, open the Script Editor app, run `display notification "Hello"`, and allow notifications when your Mac asks. A Focus, such as Do Not Disturb, can hide them too. The title names the project, or reads **Claude needs you** outside a project folder. Turn them off in `/config`.',
+}
+
+// Help as this system shows it. Windows gets HELP as written.
+export function helpText(system: ToolkitSystem): string {
+  if (system === 'windows') return HELP
+  const own = system === 'mac' ? HELP_ON_MAC : HELP_OFF_WINDOWS
+  const left = system === 'mac' ? '**New tab** and **Terminal menu**' : '**New tab**, **Open project folder**, and **Terminal menu**'
+  const rows = HELP.split('\n').flatMap(line => {
+    const name = /^\| (.+?) \| /.exec(line)?.[1]
+    const text = name === undefined ? undefined : own[name]
+    if (text === null) return []
+    const row = text === undefined ? line : `| ${name} | ${text} |`
+    // The last row of the table is followed by one that says what's missing here.
+    return name === '**Version**'
+      ? [row, `| **Windows only** | ${left}. The controls box leaves them out on this system. |`]
+      : [row]
+  })
+  return rows.join('\n').replace('Your PC must', 'Your computer must')
+}
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -222,10 +283,13 @@ const FRAME_MS = 200
 const FLASH_MS = 700
 const TWEEN_MS = 600
 // After a wrap-up (Batch 61), New tab's highlight blinks on and off every TAB_BLINK_MS for TAB_FLASH_MS, to point to
-// the next session. A wrap-up's reply has a line that starts "Memory updated." (the global rules' wrap-up line).
+// the next session. A wrap-up's reply has a line that starts with the person's wrap-up line (Batch 63), which is
+// "Memory updated." unless they set their own. A blank one turns the blink off.
 const TAB_FLASH_MS = 60_000
 const TAB_BLINK_MS = 500
-const WRAP_DONE = /^[*_\s]*Memory updated\./im
+const WRAP_LINE = 'Memory updated.'
+const wrapDone = (line: string): RegExp | null =>
+  line.trim() === '' ? null : new RegExp(`^[*_\\s]*${line.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'im')
 // The shine that sweeps the current step: it takes this many frames more than the step's cells to come round, and
 // lightens the cell it's on and, less, the cells beside it.
 const SHINE_REST = 5
@@ -388,13 +452,26 @@ export const tone = (percent: number) => (percent >= 80 ? 'error' : percent >= 5
 // Token counts in the strip: 840, 84K, 1.24M; a whole million reads 1M.
 export const amount = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(2)}M` : short(n))
 
-// An Eastern time of day as "3:10 PM" or "9 AM", with the weekday ("Thu 9 AM") when it falls on another day.
-export function easternClock(ms: number, now: number): string {
-  const d = new Date(ms + easternOffsetMs(ms))
-  const h = d.getUTCHours()
-  const m = d.getUTCMinutes()
-  const time = `${h % 12 || 12}${m > 0 ? `:${String(m).padStart(2, '0')}` : ''} ${h < 12 ? 'AM' : 'PM'}`
-  return easternDay(ms) === easternDay(now) ? time : `${WEEKDAYS[d.getUTCDay()]?.slice(0, 3)} ${time}`
+// Whether times read "15:10" rather than "3:10 PM": the person's Clock setting (Batch 63).
+let is24Hour = false
+
+// A moment moved so its UTC fields read as this computer's own local time, daylight saving included.
+const asLocal = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000)
+
+// The time of day in the person's clock style: "3:10 PM" and "9 AM" ("9:00 AM" when `isFull`), or "15:10" and "09:00".
+function timeOfDay(local: Date, isFull = false): string {
+  const h = local.getUTCHours()
+  const m = local.getUTCMinutes()
+  const minutes = `:${String(m).padStart(2, '0')}`
+  if (is24Hour) return `${String(h).padStart(2, '0')}${minutes}`
+  return `${h % 12 || 12}${isFull || m > 0 ? minutes : ''} ${h < 12 ? 'AM' : 'PM'}`
+}
+
+// A local time of day as "3:10 PM" or "9 AM", with the weekday ("Thu 9 AM") when it falls on another day.
+export function localClock(ms: number, now: number): string {
+  const d = asLocal(ms)
+  const time = timeOfDay(d)
+  return localDay(ms) === localDay(now) ? time : `${WEEKDAYS[d.getUTCDay()]?.slice(0, 3)} ${time}`
 }
 
 const hoursMinutes = (ms: number) => {
@@ -407,9 +484,9 @@ const hoursMinutes = (ms: number) => {
 export function resetText(l: ToolkitLimit, now: number, isShort = false): string {
   const reset = l.resetsAt === undefined ? NaN : Date.parse(l.resetsAt)
   if (!Number.isFinite(reset)) return ''
-  if (reset <= now) return `reset at ${easternClock(reset, now)}`
+  if (reset <= now) return `reset at ${localClock(reset, now)}`
   const countdown = l.kind === 'five_hour' && !isShort ? ` (${hoursMinutes(reset - now)})` : ''
-  return `resets ${easternClock(reset, now)}${countdown}`
+  return `resets ${localClock(reset, now)}${countdown}`
 }
 
 // A rate-limit window on the Limits line: how much is used (the bar), how much is left, and when it resets. When the
@@ -432,7 +509,7 @@ export function limitText(
     const start = reset - FIVE_HOURS
     const out = start + ((now - start) * 100) / used
     if (now - start >= PACE_AFTER_MS && out < reset) {
-      const clock = easternClock(out, now)
+      const clock = localClock(out, now)
       return { used, left, note: isShort ? `runs out ${clock}` : `runs out about ${clock} at this pace`, isPace: true }
     }
   }
@@ -684,12 +761,12 @@ export function finishAt(todos: readonly ToolkitTodo[], startedAt: number, now: 
 
 export const leftText = (ms: number) => (ms < 60_000 ? 'under 1m left' : `${hoursMinutes(ms)} left`)
 
-// From one Eastern time to another, as "2:14 to 2:18 PM" when both share AM or PM on the same day.
+// From one local time to another, as "2:14 to 2:18 PM" when both share AM or PM on the same day.
 export function spanText(from: number, to: number, now: number): string {
-  const a = easternClock(from, now)
-  const b = easternClock(to, now)
-  const suffix = b.slice(-3)
-  return `${a.endsWith(suffix) && easternDay(from) === easternDay(to) ? a.slice(0, -3) : a} to ${b}`
+  const a = localClock(from, now)
+  const b = localClock(to, now)
+  const isShared = !is24Hour && a.endsWith(b.slice(-3)) && localDay(from) === localDay(to)
+  return `${isShared ? a.slice(0, -3) : a} to ${b}`
 }
 
 // The work view's Done line: how the turn ended, when, how long it took, and the shells and helpers it folds in.
@@ -1029,26 +1106,15 @@ export const dollars = (usd: number) =>
   usd < 99.995 ? money(usd) : `$${String(Math.round(usd)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 const plural =(n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-// Eastern Time is UTC−4 from the second Sunday of March at 2:00 to the first Sunday of November at 2:00, else UTC−5.
-function easternOffsetMs(ms: number): number {
-  const y = new Date(ms).getUTCFullYear()
-  const sunday = (month: number, n: number) => 1 + ((7 - new Date(Date.UTC(y, month, 1)).getUTCDay()) % 7) + 7 * (n - 1)
-  const start = Date.UTC(y, 2, sunday(2, 2), 7)
-  const end = Date.UTC(y, 10, sunday(10, 1), 6)
-  return (ms >= start && ms < end ? -4 : -5) * 3_600_000
+// The date of a moment in this computer's time zone, as YYYY-MM-DD (Batch 63).
+export function localDay(ms: number): string {
+  return asLocal(ms).toISOString().slice(0, 10)
 }
 
-// The Eastern date of a moment, as YYYY-MM-DD.
-export function easternDay(ms: number): string {
-  return new Date(ms + easternOffsetMs(ms)).toISOString().slice(0, 10)
-}
-
-// An Eastern moment as "October 18, 1:32 PM".
-export function easternWhen(ms: number): string {
-  const d = new Date(ms + easternOffsetMs(ms))
-  const h = d.getUTCHours()
-  const minutes = String(d.getUTCMinutes()).padStart(2, '0')
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${h % 12 || 12}:${minutes} ${h < 12 ? 'AM' : 'PM'}`
+// A moment in this computer's time zone as "October 18, 1:32 PM".
+export function localWhen(ms: number): string {
+  const d = asLocal(ms)
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${timeOfDay(d, true)}`
 }
 
 const noonOf = (day: string) => new Date(`${day}T12:00:00Z`)
@@ -1136,7 +1202,7 @@ async function updateDay($: EngineInterface, now: number, change: (d: ReportDay,
     try {
       session = await $.session.id()
     } catch {}
-    const key = `day:${easternDay(now)}:${session}`
+    const key = `day:${localDay(now)}:${session}`
     const old = (await $.store.get(key)) as Partial<ReportDay> | undefined
     await $.store.set(key, change(old === undefined ? { ...emptyDay(), hasTypeCost: true } : { ...emptyDay(), ...old }, session))
   } catch {}
@@ -1320,14 +1386,14 @@ export function typedLines(text: string): (PastLine & { type: string })[] {
   }))
 }
 
-// Turns the backfill script's lines into totals per Eastern day, for the requests made before live counting began.
+// Turns the backfill script's lines into totals per local day, for the requests made before live counting began.
 // Lines from version 3 on add the model, the token split that prices them, and the time spent waiting on answers.
 // Version 4 adds helper agents' tokens and cost. Each type of work keeps its share of the cost.
 export function backfillDays(text: string, beforeMs: number): Record<string, ReportDay> {
   const days: Record<string, ReportDay> = {}
   for (const p of typedLines(text)) {
     if (p.at >= beforeMs) continue
-    const d = (days[easternDay(p.at)] ??= { ...emptyDay(), isBackfilled: true })
+    const d = (days[localDay(p.at)] ??= { ...emptyDay(), isBackfilled: true })
     if (!p.isHelper) {
       const type = p.type
       const wait = Math.min(p.took, p.waited)
@@ -1377,7 +1443,7 @@ export function checkText(c: ToolkitCheck): string {
 // `day:YYYY-MM-DD:past` record per day. It replaces the whole-day records earlier versions kept.
 async function backfill($: EngineInterface) {
   try {
-    const home = await $.env.get('USERPROFILE')
+    const home = await scriptHome($)
     if (!home) return
     const now = await $.clock.now()
     const liveSince = Number(await $.store.get('liveSince')) || now
@@ -1432,7 +1498,7 @@ async function splitPastCosts($: EngineInterface, text?: string) {
       // Another tab that started at the same time may be splitting already.
       if (now - (Number(await $.store.get('typeCostSplitStarted')) || 0) < SPLIT_WAIT_MS) return
       await $.store.set('typeCostSplitStarted', now)
-      const home = await $.env.get('USERPROFILE')
+      const home = await scriptHome($)
       if (!home) return
       const since = new Date(now - 366 * 86_400_000).toISOString()
       const script = `${$.plugin.root}/scripts/backfill.ps1`
@@ -1448,7 +1514,7 @@ async function splitPastCosts($: EngineInterface, text?: string) {
     const estimates = new Map<string, Record<string, number>>()
     for (const p of typedLines(lines)) {
       if (!p.cost) continue
-      const key = `day:${easternDay(p.at)}:${p.at < liveSince ? 'past' : p.session}`
+      const key = `day:${localDay(p.at)}:${p.at < liveSince ? 'past' : p.session}`
       const e = estimates.get(key) ?? {}
       e[p.type] = (e[p.type] ?? 0) + p.cost
       estimates.set(key, e)
@@ -1473,7 +1539,7 @@ async function checkEstimates($: EngineInterface) {
       if (c) checks[k.slice('costCheck:'.length)] = c
     }
     const due = Object.keys(checks).filter(s => s !== current && checks[s]?.estimateUsd === undefined)
-    const home = await $.env.get('USERPROFILE')
+    const home = await scriptHome($)
     if (due.length > 0 && home) {
       const since = new Date(Math.min(...due.map(s => checks[s]?.since ?? 0)) - 86_400_000).toISOString()
       const script = `${$.plugin.root}/scripts/backfill.ps1`
@@ -1488,8 +1554,9 @@ async function checkEstimates($: EngineInterface) {
         if (c) await $.store.set(`costCheck:${s}`, (checks[s] = { ...c, estimateUsd: estimates[s] ?? null }))
       }
     }
+    // Where the script can't run, no session gets checked, so the newest are kept as they are.
     const checked = Object.keys(checks)
-      .filter(s => checks[s]?.estimateUsd !== undefined)
+      .filter(s => !home || checks[s]?.estimateUsd !== undefined)
       .sort((a, b) => (checks[b]?.at ?? 0) - (checks[a]?.at ?? 0))
     for (const s of checked.slice(CHECKS_KEPT)) await $.store.delete(`costCheck:${s}`)
   } catch {}
@@ -1498,7 +1565,7 @@ async function checkEstimates($: EngineInterface) {
 async function showReport($: EngineInterface, tab: ReportTab) {
   try {
     const now = await $.clock.now()
-    const today = easternDay(now)
+    const today = localDay(now)
     const from = periodStart(tab, today)
     // Every day is read, for the all-time cost; the period's days are those from its first day through today.
     const dated: { day: string; d: ReportDay }[] = []
@@ -1598,7 +1665,14 @@ async function newTab($: EngineInterface) {
       ? ['--profile', guid]
       : ['--profile', guid, '--tabColor', found.hex, '--colorScheme', schemeName(found.label)]
   }
-  await $.process.run(['wt.exe', '-w', '0', 'new-tab', '-d', cwd, ...look, ...POWERSHELL, `${$.plugin.root}/scripts/new-tab.ps1`])
+  try {
+    await $.process.run(['wt.exe', '-w', '0', 'new-tab', '-d', cwd, ...look, ...POWERSHELL, `${$.plugin.root}/scripts/new-tab.ps1`])
+  } catch (error) {
+    // It didn't start. Where that's because the PC has no Windows Terminal, say so (Batch 62).
+    const isThere = await $.process.run(['where.exe', 'wt.exe']).then(r => r.exitCode === 0, () => true)
+    if (isThere) throw error
+    $.ui.toast(NO_TERMINAL)
+  }
 }
 
 // Whether Windows Terminal has a project's entry: the toolkit's menu file lists it, and Terminal's own settings file
@@ -1658,14 +1732,23 @@ async function stopTabFlash($: EngineInterface) {
   } catch {}
 }
 
-async function launch($: EngineInterface, key: string) {
+// Opens the session's folder in File Explorer or Finder. Explorer's exit code says nothing (it's 1 when all went well);
+// the Mac's does.
+async function openFolder($: EngineInterface) {
+  const cwd = await $.session.cwd()
+  if ((await read($, systemA)) !== 'mac') return void (await $.process.run(['explorer.exe', cwd]))
+  const r = await $.process.run([MAC_OPEN, cwd])
+  if (r.exitCode !== 0) throw new Error(`open ended with ${r.exitCode}`)
+}
+
+async function launch($: EngineInterface, key: string, startMessage = START_PROMPT) {
   try {
-    if (key === 'start') await $.prompt.submit({ text: START_PROMPT, asUser: true })
+    if (key === 'start') await $.prompt.submit({ text: startMessage, asUser: true })
     if (key === 'tab') {
       await stopTabFlash($)
       await newTab($)
     }
-    if (key === 'folder') await $.process.run(['explorer.exe', await $.session.cwd()])
+    if (key === 'folder') await openFolder($)
     if (key === 'report') await openReport($)
     if (key === 'menu') await openMenu($)
     if (key === 'clear') await $.command.run({ command: 'clear' })
@@ -1745,8 +1828,9 @@ async function checkAway($: EngineInterface) {
 }
 
 // A "Needs you" alert through Claude Code's own notification channel; where that only rings the bell or finds no
-// channel, a Windows notification from scripts\notify.ps1. A channel the person turned off stays off. The title names
-// the project ("ClaudeMods needs you"), so an alert from one of several tabs says which one.
+// channel, the system's own notification: from scripts\notify.ps1 on Windows, and from the Mac's own tool on a Mac
+// (Batch 64). A channel the person turned off stays off. The title names the project ("ClaudeMods needs you"), so an
+// alert from one of several tabs says which one.
 async function needsYou($: EngineInterface, text: string) {
   let title = ALERT_TITLE
   try {
@@ -1758,6 +1842,9 @@ async function needsYou($: EngineInterface, text: string) {
     if (r.isSent ? r.channel !== 'terminal_bell' : r.reason !== 'no-channel') return
   } catch {}
   try {
+    const system = await read($, systemA)
+    if (system === 'mac') await $.process.run([...MAC_NOTIFY, title, text], { timeoutMs: 20_000 })
+    if (system !== 'windows') return
     const script = `${$.plugin.root}/scripts/notify.ps1`
     await $.process.run([...POWERSHELL, script, '-Title', title, '-Text', text], { timeoutMs: 20_000 })
   } catch {}
@@ -1768,7 +1855,31 @@ function alertLater($: EngineInterface, text: string) {
   $.clock.after(0, () => void needsYou($, text))
 }
 
-// A project folder has its own CLAUDE.md, in it or a folder above it; the home folder's doesn't count.
+// Notes the system this session runs on, from its folder's path (Batch 62): a Mac's or Linux's starts with one "/", and
+// a Windows one with a drive or, on a network, two slashes. Environment variables would mislead: Git Bash on Windows
+// sets a "/" home, and Linux inside Windows (WSL) can carry Windows' own variables. No program runs to find out.
+async function noteSystem($: EngineInterface, cwd: string) {
+  try {
+    const isWindows = !/^\/(?!\/)/.test(cwd)
+    const isMac = !isWindows && (await $.fs.exists(MAC_FILE).catch(() => false))
+    await update($, systemA, () => (isWindows ? 'windows' : isMac ? 'mac' : 'linux'))
+  } catch {}
+}
+
+// The person's home folder, as each system names it.
+const homeOf = async ($: EngineInterface) =>
+  (await read($, systemA)) === 'windows' ? $.env.get('USERPROFILE') : $.env.get('HOME')
+
+// The same folder for backfill.ps1, which only Windows can run; undefined elsewhere.
+const scriptHome = async ($: EngineInterface) =>
+  (await read($, systemA)) === 'windows' ? $.env.get('USERPROFILE') : undefined
+
+// What marks a project folder: its own CLAUDE.md or, with none in it or any folder above it, its Git folder (a file in a
+// linked worktree), so people whose projects have no CLAUDE.md get no warning (Batch 63).
+const RULES_FILES = ['CLAUDE.md', '.claude/CLAUDE.md']
+const GIT_FOLDER = ['.git']
+
+// Whether a folder has its own CLAUDE.md, in it or a folder above it; the home folder's doesn't count.
 export function isProjectFolder(found: readonly { dir: string }[], home: string | undefined): boolean {
   return projectDir(found, home) !== null
 }
@@ -1777,7 +1888,8 @@ export function isProjectFolder(found: readonly { dir: string }[], home: string 
 export function projectDir(found: readonly { dir: string }[], home: string | undefined): string | null {
   const trim = (p: string) => p.replace(/[\\/]+$/, '')
   const nearest = [...found].reverse().find(f => home === undefined || trim(f.dir).toLowerCase() !== trim(home).toLowerCase())
-  return nearest === undefined ? null : trim(nearest.dir)
+  // The top folder on a Mac or Linux is "/", which trims to nothing.
+  return nearest === undefined ? null : trim(nearest.dir) || nearest.dir
 }
 
 // The name the strip shows for a project: its folder's name, cut with "…" past NAME_MAX.
@@ -1812,9 +1924,11 @@ async function checkFolder($: EngineInterface, cwd: string) {
   try {
     checkedCwd = cwd
     if (isSpareFolder(cwd)) return await clearFolder($)
-    const found = await $.fs.ancestors({ names: ['CLAUDE.md', '.claude/CLAUDE.md'] })
-    const dir = projectDir(found, await $.env.get('USERPROFILE'))
-    const folder = dir !== null ? null : await $.session.cwd()
+    const home = await homeOf($)
+    const ruled = projectDir(await $.fs.ancestors({ names: RULES_FILES }), home)
+    const started = ruled !== null ? null : await $.session.cwd()
+    const dir = started === null ? ruled : await folderAbove($, started, home, GIT_FOLDER)
+    const folder = dir !== null ? null : started
     await update($, folderWarningA, () => folder)
     if (folder !== null) $.ui.toast(folderText(folder))
     // Outside a project folder, the folder Claude Code started in still gets a name and color.
@@ -1823,17 +1937,18 @@ async function checkFolder($: EngineInterface, cwd: string) {
   } catch {}
 }
 
-// The nearest folder at or above `dir` with its own CLAUDE.md, leaving out the home folder and its .claude folder,
+// The nearest folder at or above `dir` that holds one of `marks`, leaving out the home folder and its .claude folder,
 // whose CLAUDE.md files are the global rules; null where there's none. The engine's own walk covers only the folder
-// the session started in, so a session that moved is walked here.
-async function projectDirAbove($: EngineInterface, dir: string, home: string | undefined): Promise<string | null> {
+// the session started in, so a session that moved is walked here. Folders join with "\" on Windows and "/" elsewhere.
+async function folderAbove($: EngineInterface, dir: string, home: string | undefined, marks: string[]): Promise<string | null> {
   const isThere = (path: string) => $.fs.exists(path).catch(() => false)
+  const sep = (await read($, systemA)) === 'windows' ? '\\' : '/'
   const homeKey = (home ?? '').toLowerCase().replace(/[\\/]+$/, '')
-  const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]+/)
+  const parts = dir.replace(/[\\/]+$/, '').split(sep === '/' ? /\/+/ : /[\\/]+/)
   for (let n = parts.length; n > 0; n--) {
-    const d = parts.slice(0, n).join('\\')
-    if (homeKey !== '' && (d.toLowerCase() === homeKey || d.toLowerCase() === `${homeKey}\\.claude`)) continue
-    if ((await isThere(`${d}\\CLAUDE.md`)) || (await isThere(`${d}\\.claude\\CLAUDE.md`))) return d
+    const d = parts.slice(0, n).join(sep)
+    if (homeKey !== '' && (d.toLowerCase() === homeKey || d.toLowerCase() === `${homeKey}${sep}.claude`)) continue
+    for (const mark of marks) if (await isThere(`${d}${sep}${mark.replace('/', sep)}`)) return d || sep
   }
   return null
 }
@@ -1847,7 +1962,8 @@ async function recheckFolder($: EngineInterface) {
     if (cwd.toLowerCase() === checkedCwd.toLowerCase()) return
     checkedCwd = cwd
     if (isSpareFolder(cwd)) return await clearFolder($)
-    const dir = await projectDirAbove($, cwd, await $.env.get('USERPROFILE'))
+    const home = await homeOf($)
+    const dir = (await folderAbove($, cwd, home, RULES_FILES)) ?? (await folderAbove($, cwd, home, GIT_FOLDER))
     await update($, folderWarningA, () => (dir === null ? cwd : null))
     if (dir === null) $.ui.toast(folderText(cwd))
     await noteProject($, dir ?? cwd, dir === null)
@@ -1990,6 +2106,7 @@ const menuRemoved = async ($: EngineInterface) => ((await $.store.get('menuRemov
 // colors to the tabs already open from these entries.
 async function writeMenu($: EngineInterface) {
   try {
+    if ((await read($, systemA)) !== 'windows') return
     const appData = await $.env.get('LOCALAPPDATA')
     if (!appData) return
     const removed = await menuRemoved($)
@@ -2136,8 +2253,13 @@ export const register: Register = (on, options) => {
   tweens.clear()
   const rate = typeof options.hourlyRate === 'number' && options.hourlyRate > 0 ? options.hourlyRate : DEFAULT_RATE
   const isAlerting = options.needsYouAlerts !== false
+  is24Hour = options.clock === '24-hour'
+  const startMessage =
+    typeof options.startMessage === 'string' && options.startMessage.trim() !== '' ? options.startMessage : START_PROMPT
+  const wrapped = wrapDone(typeof options.wrapUpLine === 'string' ? options.wrapUpLine : WRAP_LINE)
 
   on('session.start', async ($, e, next) => {
+    await noteSystem($, e.cwd)
     try {
       const controlsOpen = (await $.store.get('controlsOpen')) === true
       await update($, controlsOpenA, () => controlsOpen)
@@ -2362,7 +2484,8 @@ export const register: Register = (on, options) => {
         await update($, doneA, () => done)
         await update($, runA, () => null)
         await update($, peekA, () => false)
-        if (!e.isAborted && WRAP_DONE.test(e.answer)) await flashTab($)
+        const hasTab = (await read($, systemA)) === 'windows'
+        if (hasTab && !e.isAborted && wrapped?.test(e.answer)) await flashTab($)
         if (isAlerting && !e.isAborted && e.durationMs >= LONG_RUN_MS) {
           // The alert keeps Claude Code's own figure, which also decides whether the request ran long enough.
           alertLater($, `Claude finished. ${doneText({ ...done, tookMs: e.durationMs }).replace(/^\S+ /, '')}.`)
@@ -2543,6 +2666,7 @@ export const register: Register = (on, options) => {
     const remote = await read($, remoteA)
     const time = (await read($, timeA)) ?? NO_TIME
     const isTabLit = (await read($, tabLitA)) === true
+    const launches = launchesOn((await read($, systemA)) ?? 'windows')
     const { Box, Button, Text } = $.ui.resolve(e)
     // The Claude app draws each Button as its own button and drops a fill on the Text inside it, so there a filled
     // Button sits on a Box that carries the fill. The terminal draws the fill on the Text as written.
@@ -2568,7 +2692,7 @@ export const register: Register = (on, options) => {
       PROJECT_COLORS.length * (cells + 1) + Math.max(...PROJECT_COLORS.map(c => c.label.length))
     // The title row's right end: New tab (Batch 59) and the version where they fit, then the ? and ▾ buttons. Where
     // New tab doesn't fit there, it goes back to the Session row.
-    const tabLaunch = LAUNCHES.find(l => l.key === 'tab')
+    const tabLaunch = launches.find(l => l.key === 'tab')
     const tabCells = tabLaunch ? 2 + tabLaunch.label.length + 2 : 0
     const isTabOnTitle = tabLaunch != null && inner >= TITLE.length + 1 + tabCells + TITLE_BUTTONS
     const versionCells = version !== null ? `v${version}`.length + 2 : 0
@@ -2612,8 +2736,8 @@ export const register: Register = (on, options) => {
     // A row's left side: its label and first group, then each group after a gap.
     const leftWidth = (widths: number[]) => ROW_LABEL + widths.reduce((n, w) => n + w + GROUP_GAP, -GROUP_GAP)
     const buttonCells = (label: string) => 2 + label.length
-    const sessionLaunches = LAUNCHES.filter(l => l.key === 'start' || (l.key === 'tab' && !isTabOnTitle))
-    const toolLaunches = LAUNCHES.filter(l => l.key !== 'start' && l.key !== 'tab')
+    const sessionLaunches = launches.filter(l => l.key === 'start' || (l.key === 'tab' && !isTabOnTitle))
+    const toolLaunches = launches.filter(l => l.key !== 'start' && l.key !== 'tab')
     const versionTail = version !== null && !isVersionOnTitle ? [`v${version}`.length] : []
     // Tools: the full names where the row fits them, then "Open folder", then the short names. Past that it wraps.
     const toolsWith = (name: (l: Launch) => string) => leftWidth([...toolLaunches.map(l => buttonCells(name(l))), ...versionTail])
@@ -3162,13 +3286,13 @@ export const register: Register = (on, options) => {
       const turnCost =
         run.costAtStart != null && usage?.costUsd != null ? Math.max(0, usage.costUsd - run.costAtStart) : null
       const isSlowAction = at - run.doingSince >= SLOW_STEP_MS
-      const started = `started ${easternClock(run.startedAt, at)} · ${ticking(at - run.startedAt)} so far`
+      const started = `started ${localClock(run.startedAt, at)} · ${ticking(at - run.startedAt)} so far`
       const ends =
         todos.length === 0
           ? null
           : finish === null
             ? '· ends: estimate after this step'
-            : `· ends about ${easternClock(finish, at)}, ${leftText(finish - at)}`
+            : `· ends about ${localClock(finish, at)}, ${leftText(finish - at)}`
       const helpers = nest(agents)
 
       // The band shows at most maxRows rows, and a taller one scrolls from the top, which takes the strip out of view.
@@ -3239,7 +3363,7 @@ export const register: Register = (on, options) => {
               <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
                 <Text wrap="truncate-end">
                   <Text dimColor>started </Text>
-                  {easternClock(run.startedAt, at)}
+                  {localClock(run.startedAt, at)}
                   <Text dimColor> · </Text>
                   {ticking(at - run.startedAt)} so far
                 </Text>
@@ -3250,7 +3374,7 @@ export const register: Register = (on, options) => {
                 ) : (
                   <Text wrap="truncate-end">
                     <Text dimColor>· ends about </Text>
-                    <Text backgroundColor={lit(lastDone)}>{easternClock(finish, at)}</Text>
+                    <Text backgroundColor={lit(lastDone)}>{localClock(finish, at)}</Text>
                     <Text dimColor>, {leftText(finish - at)}</Text>
                   </Text>
                 )}
@@ -3488,7 +3612,7 @@ export const register: Register = (on, options) => {
             'SESSION',
             [
               ...sessionLaunches.map(l =>
-                launchButton(l.key, l.icon, l.color, sessionName(l), () => launch($, l.key), l.key === 'tab' && isTabLit),
+                launchButton(l.key, l.icon, l.color, sessionName(l), () => launch($, l.key, startMessage), l.key === 'tab' && isTabLit),
               ),
               ...FRESH.map(f =>
                 launchButton(f.key, f.icon, f.color, f.key === 'clear' ? clearLabel : f.label, () =>
@@ -3506,7 +3630,7 @@ export const register: Register = (on, options) => {
           {boxRow(
             'TOOLS',
             [
-              ...toolLaunches.map(l => launchButton(l.key, l.icon, l.color, toolName(l), () => launch($, l.key))),
+              ...toolLaunches.map(l => launchButton(l.key, l.icon, l.color, toolName(l), () => launch($, l.key, startMessage))),
               version !== null && !isVersionOnTitle ? <Text dimColor>v{version}</Text> : null,
             ],
             { label: 'HELPERS', control: pill(false, `helpers-${nextHelper}`, helperLabel, () => setHelperMode($, nextHelper)) },
@@ -3593,7 +3717,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: HELP_PANE }, async ($, e) => {
     const { Markdown } = $.ui.resolve(e)
-    return <Markdown text={HELP} />
+    return <Markdown text={helpText((await read($, systemA)) ?? 'windows')} />
   })
 
   // Terminal's menu: each project with its color swatch, folder name, and folder, and Remove or Add back.
@@ -3634,7 +3758,7 @@ export const register: Register = (on, options) => {
         </Text>
         <Text>Each project here has an entry in the ∨ menu next to Terminal's +. It opens a tab there, in the project's color, with Claude running.</Text>
         {entries.length === 0 ? (
-          <Text dimColor>No projects yet. A folder with its own CLAUDE.md joins the first time Claude starts there.</Text>
+          <Text dimColor>No projects yet. A folder with its own CLAUDE.md, or a Git folder, joins the first time Claude starts there.</Text>
         ) : null}
         {shown.length > 0 ? <Box flexDirection="column">{shown.map(row)}</Box> : null}
         {removed.length > 0 ? (
@@ -3784,7 +3908,7 @@ export const register: Register = (on, options) => {
         ) : null}
         {r.hasBackfill && r.liveSince !== null ? (
           <Text dimColor>
-            Work before {easternWhen(r.liveSince)} comes from past session files
+            Work before {localWhen(r.liveSince)} comes from past session files
             {r.hasCost ? '; its cost is estimated from tokens and model prices.' : ', which carry no cost.'}
           </Text>
         ) : null}
