@@ -1,6 +1,6 @@
 {
   "name": "ap-toolkit",
-  "version": "0.1.65",
+  "version": "0.1.66",
   "description": "A clickable panel above the prompt: model, effort, helpers, Clean View, launch buttons, and Help, plus a status row and Today's report.",
   "author": { "name": "Adam Perreault" },
   "types": "./types/index.d.ts",
@@ -33,7 +33,7 @@
     "wrapUpLine": {
       "type": "string",
       "title": "Wrap-up line",
-      "description": "New tab blinks after a reply with a line that starts with these words. Clear it to turn the blink off. Windows only for now.",
+      "description": "New tab blinks after a reply with a line that starts with these words. Clear it to turn the blink off. Windows and Mac only for now.",
       "default": "Memory updated."
     }
   }

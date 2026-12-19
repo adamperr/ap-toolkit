@@ -10,6 +10,7 @@ import type {
   ToolkitDone,
   ToolkitHelperMode,
   ToolkitLimit,
+  ToolkitMacTerminal,
   ToolkitMenuEntry,
   ToolkitNudge,
   ToolkitPending,
@@ -60,6 +61,7 @@ const NO_TIME: ToolkitTime = { claudeMs: 0, helperMs: 0, waitMs: 0 }
 const timeA = atom({ plugin: 'ap-toolkit', key: 'time' } as const, NO_TIME)
 const tabLitA = atom({ plugin: 'ap-toolkit', key: 'tabLit' } as const, false)
 const systemA = atom({ plugin: 'ap-toolkit', key: 'system' } as const, 'windows')
+const macTerminalA = atom({ plugin: 'ap-toolkit', key: 'macTerminal' } as const, 'other')
 
 // The wrap-up nudge shows once context or the 5-hour limit reaches these, and again after it drops back and returns.
 const NUDGE_CONTEXT = 75
@@ -82,13 +84,23 @@ const MAC_FILE = '/System/Library/CoreServices/SystemVersion.plist'
 // notification. The alert's title and text go in as arguments, never as part of the script, so their quotes can't run.
 // The word before them ends the tool's own options, so a title that starts with a dash isn't read as one.
 const MAC_OPEN = '/usr/bin/open'
+const MAC_OSASCRIPT = '/usr/bin/osascript'
 const MAC_NOTIFY = [
-  '/usr/bin/osascript',
+  MAC_OSASCRIPT,
   '-e', 'on run argv',
   '-e', 'display notification (item 3 of argv) with title (item 2 of argv)',
   '-e', 'end run',
   'alert',
 ]
+// New tab on a Mac (Batch 66), by the terminal the session runs in, which names itself in TERM_PROGRAM. Two of them open
+// a tab or window from a script in scripts/; in any other, the button copies the command for the person to paste.
+const MAC_TERMINALS: Record<string, ToolkitMacTerminal> = { Apple_Terminal: 'terminal', 'iTerm.app': 'iterm' }
+const MAC_TAB_SCRIPTS: Partial<Record<ToolkitMacTerminal, string>> = {
+  terminal: 'new-tab-terminal.applescript',
+  iterm: 'new-tab-iterm.applescript',
+}
+// Long enough to answer the Mac's one-time question about letting the terminal be controlled.
+const MAC_TAB_MS = 60_000
 // What runs scripts\backfill.pl (Batch 65). macOS and most Linux systems include it, at this path.
 const PERL = '/usr/bin/perl'
 const NO_TERMINAL = "New tab couldn't find Windows Terminal, which it opens in. It's free in the Microsoft Store."
@@ -156,10 +168,24 @@ export const LAUNCHES = [
   { key: 'menu', label: 'Terminal menu', short: 'Menu', icon: '▦', color: 'planMode' },
 ]
 type Launch = (typeof LAUNCHES)[number]
-// What the box leaves out where the toolkit can't do it: New tab and Terminal menu need Windows Terminal (Batch 62), and
-// Open project folder knows File Explorer and, since Batch 64, the Mac's Finder.
-const LEFT_OUT: Record<ToolkitSystem, readonly string[]> = { windows: [], mac: ['tab', 'menu'], linux: ['tab', 'folder', 'menu'] }
-const launchesOn = (system: ToolkitSystem): Launch[] => LAUNCHES.filter(l => !LEFT_OUT[system].includes(l.key))
+// What the box leaves out where the toolkit can't do it: Terminal menu needs Windows Terminal (Batch 62), Open project
+// folder knows File Explorer and, since Batch 64, the Mac's Finder, and New tab knows Windows Terminal and, since Batch
+// 66, a Mac's terminals.
+const LEFT_OUT: Record<ToolkitSystem, readonly string[]> = { windows: [], mac: ['menu'], linux: ['tab', 'folder', 'menu'] }
+// New tab's name on a Mac says what it does there (Batch 66).
+const MAC_TAB_NAMES: Record<ToolkitMacTerminal, { label: string; short: string }> = {
+  terminal: { label: 'New window', short: 'Window' },
+  iterm: { label: 'New tab', short: 'New tab' },
+  other: { label: 'Copy tab command', short: 'Copy tab' },
+}
+// The launch buttons for this system. The Claude app has no terminal to paste a command into, so there a Mac leaves out
+// the button that would copy one.
+function launchesOn(system: ToolkitSystem, macTerminal: ToolkitMacTerminal, isApp: boolean): Launch[] {
+  const launches = LAUNCHES.filter(l => !LEFT_OUT[system].includes(l.key))
+  if (system !== 'mac') return launches
+  if (isApp && macTerminal === 'other') return launches.filter(l => l.key !== 'tab')
+  return launches.map(l => (l.key === 'tab' ? { ...l, ...MAC_TAB_NAMES[macTerminal] } : l))
+}
 // The slot after the Launch list holds these two side by side, for a long conversation.
 export const FRESH = [
   { key: 'clear', label: 'Clear', icon: '○', color: 'suggestion' },
@@ -231,6 +257,10 @@ const HELP_OFF_WINDOWS: Record<string, string | null> = {
 // The rows a Mac has of its own (Batch 64).
 const HELP_ON_MAC: Record<string, string | null> = {
   ...HELP_OFF_WINDOWS,
+  '**Color**':
+    "This project's color, marked ✓, on its name in the strip, and as a dark background on the windows and tabs **New tab** opens. Each project gets one of 12 on its own, the one fewest projects have; press a swatch to change it. Another tab's strip changes when that tab restarts, and an open window or tab keeps its background until you close it. Outside a project folder, it's the color of the folder Claude Code started in.",
+  '**New tab**':
+    'At the top right of the controls box, left of the version (on the **SESSION** row in a narrow window). It starts a fresh Claude session in this folder, with an empty box, and its name says how. In iTerm2, **New tab** opens a tab. In Terminal, **New window** opens a window, since opening a tab there would take permission to control your whole Mac. In other terminals, **Copy tab command** copies the command that starts Claude in this folder: open a new tab, paste it, and press Return. The new window or tab is named for the project, with a dark background in its color where your own background is dark. Your Mac may ask whether your terminal can control Terminal or iTerm; allow it. If you said no, turn it on in **System Settings** > **Privacy & Security** > **Automation**; until then, the button copies the command instead. After a wrap-up (a reply with a line that starts **Memory updated.**), the button\'s highlight blinks for a minute to point you to the next session; a press or a new message stops it. To get that line, add a rule to your CLAUDE.md, such as: When I say "wrap up," save your notes, then end with a line that reads Memory updated. To use other words, change **Wrap-up line** in `/config`; clear it to turn the blink off.',
   '**Open project folder**': "Opens this session's folder in Finder.",
   '**"Needs you" alerts**':
     'A notification when Claude asks a question, wants a plan OK or a permission, or finishes a request that took 2 minutes or more. iTerm2, Ghostty, and Kitty show it themselves. In other terminals, such as Terminal, your Mac shows it under the name **Script Editor**. If none show, open **System Settings** > **Notifications** > **Script Editor** and allow them. If Script Editor isn\'t in that list, open the Script Editor app, run `display notification "Hello"`, and allow notifications when your Mac asks. A Focus, such as Do Not Disturb, can hide them too. The title names the project, or reads **Claude needs you** outside a project folder. Turn them off in `/config`.',
@@ -240,7 +270,10 @@ const HELP_ON_MAC: Record<string, string | null> = {
 export function helpText(system: ToolkitSystem): string {
   if (system === 'windows') return HELP
   const own = system === 'mac' ? HELP_ON_MAC : HELP_OFF_WINDOWS
-  const left = system === 'mac' ? '**New tab** and **Terminal menu**' : '**New tab**, **Open project folder**, and **Terminal menu**'
+  const left =
+    system === 'mac'
+      ? '**Terminal menu**. The controls box leaves it out on this system.'
+      : '**New tab**, **Open project folder**, and **Terminal menu**. The controls box leaves them out on this system.'
   const rows = HELP.split('\n').flatMap(line => {
     const name = /^\| (.+?) \| /.exec(line)?.[1]
     const text = name === undefined ? undefined : own[name]
@@ -248,7 +281,7 @@ export function helpText(system: ToolkitSystem): string {
     const row = text === undefined ? line : `| ${name} | ${text} |`
     // The last row of the table is followed by one that says what's missing here.
     return name === '**Version**'
-      ? [row, `| **Windows only** | ${left}. The controls box leaves them out on this system. |`]
+      ? [row, `| **Windows only** | ${left} |`]
       : [row]
   })
   return rows.join('\n').replace('Your PC must', 'Your computer must')
@@ -1696,6 +1729,7 @@ async function openReport($: EngineInterface) {
 // Where Terminal has the entry, the entry alone colors the tab, so a later press in the Color row recolors it. Where
 // it doesn't, the color and background ride on the command, and that tab keeps them until it closes.
 async function newTab($: EngineInterface) {
+  if ((await read($, systemA)) === 'mac') return newMacTab($)
   const cwd = await $.session.cwd()
   const project = await read($, projectA)
   const found = PROJECT_COLORS.find(c => c.key === project?.color)
@@ -1713,6 +1747,57 @@ async function newTab($: EngineInterface) {
     const isThere = await $.process.run(['where.exe', 'wt.exe']).then(r => r.exitCode === 0, () => true)
     if (isThere) throw error
     $.ui.toast(NO_TERMINAL)
+  }
+}
+
+// Text as one word for the shell: in single quotes, with each quote inside it closed, escaped, and opened again.
+const shellWord = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`
+
+// A "#RRGGBB" color as AppleScript counts it: red, green, and blue from 0 to 65535.
+const macColor = (hex: string) => [1, 3, 5].map(i => String(parseInt(hex.slice(i, i + 2), 16) * 257))
+
+// A press while one is still opening does nothing: the Mac may be asking the person, and a second would open two.
+let isMacTabOpening = false
+
+async function newMacTab($: EngineInterface) {
+  if (isMacTabOpening) return
+  isMacTabOpening = true
+  try {
+    await openMacTab($)
+  } finally {
+    isMacTabOpening = false
+  }
+}
+
+// New tab on a Mac (Batch 66): a window in Apple's Terminal or a tab in iTerm2, through a script that types the command
+// into it, so it finds claude the way the person's own tabs do. In another terminal, or where the script fails (the
+// person said no when the Mac asked), the command goes on the clipboard instead.
+async function openMacTab($: EngineInterface) {
+  const cwd = await $.session.cwd()
+  // Typed into a terminal, a control character in a folder's name would act as a key press.
+  if (/\p{Cc}/u.test(cwd)) throw new Error("the folder's name has a control character")
+  const go = `cd ${shellWord(cwd)} && `
+  const script = MAC_TAB_SCRIPTS[(await read($, macTerminalA)) ?? 'other']
+  if (script !== undefined) {
+    const project = await read($, projectA)
+    const bg = PROJECT_COLORS.find(c => c.key === project?.color)?.bg
+    // The window or tab keeps the project's name, so Claude Code leaves its title alone, as new-tab.ps1 has it do.
+    const argv = [
+      MAC_OSASCRIPT,
+      `${$.plugin.root}/scripts/${script}`,
+      `${go}CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 claude`,
+      project?.name ?? projectName(cwd),
+      ...(bg === undefined ? [] : macColor(bg)),
+    ]
+    const r = await $.process.run(argv, { timeoutMs: MAC_TAB_MS }).catch(() => null)
+    if (r?.exitCode === 0) return
+  }
+  const text = `${go}claude`
+  const isCopied = await $.ui.copy({ text }).then(r => r.isCopied, () => false)
+  if (!isCopied) $.ui.toast(`Couldn't copy the command. Open a new tab and type: ${text}`, { timeoutMs: 20_000 })
+  else {
+    const why = script === undefined ? 'Copied.' : "Your Mac didn't open it, so the command is copied."
+    $.ui.toast(`${why} Open a new tab, paste, and press Return to start Claude in this folder.`, { timeoutMs: 10_000 })
   }
 }
 
@@ -1903,6 +1988,10 @@ async function noteSystem($: EngineInterface, cwd: string) {
   try {
     const isWindows = !/^\/(?!\/)/.test(cwd)
     const isMac = !isWindows && (await $.fs.exists(MAC_FILE).catch(() => false))
+    if (isMac) {
+      const name = await $.env.get('TERM_PROGRAM').catch(() => undefined)
+      await update($, macTerminalA, () => MAC_TERMINALS[name ?? ''] ?? 'other')
+    }
     await update($, systemA, () => (isWindows ? 'windows' : isMac ? 'mac' : 'linux'))
   } catch {}
 }
@@ -2538,7 +2627,7 @@ export const register: Register = (on, options) => {
         await update($, doneA, () => done)
         await update($, runA, () => null)
         await update($, peekA, () => false)
-        const hasTab = (await read($, systemA)) === 'windows'
+        const hasTab = (await read($, systemA)) !== 'linux'
         if (hasTab && !e.isAborted && wrapped?.test(e.answer)) await flashTab($)
         if (isAlerting && !e.isAborted && e.durationMs >= LONG_RUN_MS) {
           // The alert keeps Claude Code's own figure, which also decides whether the request ran long enough.
@@ -2720,11 +2809,11 @@ export const register: Register = (on, options) => {
     const remote = await read($, remoteA)
     const time = (await read($, timeA)) ?? NO_TIME
     const isTabLit = (await read($, tabLitA)) === true
-    const launches = launchesOn((await read($, systemA)) ?? 'windows')
     const { Box, Button, Text } = $.ui.resolve(e)
     // The Claude app draws each Button as its own button and drops a fill on the Text inside it, so there a filled
     // Button sits on a Box that carries the fill. The terminal draws the fill on the Text as written.
     const isApp = e.surface !== 'terminal'
+    const launches = launchesOn((await read($, systemA)) ?? 'windows', (await read($, macTerminalA)) ?? 'other', isApp)
     const filled = (fill: string | undefined, button: RenderElement) =>
       isApp && fill != null ? (
         <Box backgroundColor={fill} flexShrink={0}>

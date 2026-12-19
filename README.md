@@ -6,7 +6,7 @@ AP Toolkit is a mod for Claude Code on Windows, Mac, and Linux. It adds:
 - A live view while Claude works: its steps, a finish estimate, what it's doing now, its shell commands, and its helper agents.
 - A controls box (press **▴** on the strip) for model, effort, Clean View, helper agent models, and launch buttons.
 - Today's report, with time, tokens, and cost by type of work for today, this week, this month, this year, and all time.
-- A color for each project folder, shown in the strip and, on Windows, on tabs that **New tab** opens.
+- A color for each project folder, shown in the strip and on tabs or windows that **New tab** opens.
 - "Needs you" alerts when Claude asks you something or finishes a long request.
 
 Press **?** in the controls box for in-app Help.
@@ -17,7 +17,7 @@ Press **?** in the controls box for in-app Help.
 | --- | --- | --- |
 | Windows 10 or 11 with Windows Terminal | Nothing: everything works | Yes |
 | Windows without Windows Terminal | **New tab** tells you it can't find Windows Terminal, and there are no tab colors | Not yet |
-| Mac | No **New tab** or **Terminal menu**. In Terminal and other apps that can't show alerts themselves, your Mac shows them under the name Script Editor, which needs permission to send notifications (**?** has steps to try). macOS can hide the pop-ups while you share or mirror your screen; the alerts still reach Notification Center. | Yes, in Terminal on macOS 26, except the report and the alert pop-ups |
+| Mac | No **Terminal menu**. **New tab** opens a tab in iTerm2 and a window in Terminal, where it reads **New window**; your Mac may ask whether your terminal can control that app. In other terminals, it copies a command to paste into a new tab. In Terminal and other apps that can't show alerts themselves, your Mac shows them under the name Script Editor, which needs permission to send notifications (**?** has steps to try). macOS can hide the pop-ups while you share or mirror your screen; the alerts still reach Notification Center. | Yes, in Terminal on macOS 26, except **New window**, the report, and the alert pop-ups. Not yet in iTerm2 |
 | Linux, and Linux inside Windows (WSL) | No **New tab**, **Open project folder**, or **Terminal menu**. Alerts show in Ghostty and Kitty. Without Perl, the report starts the day you install. | Not yet |
 
 Clock times and report days follow your computer's time zone.
@@ -32,7 +32,7 @@ Open `/config` in Claude Code to change these:
 | --- | --- | --- |
 | Clock | 12-hour | Shows times as 3:10 PM, or as 15:10 with **24-hour** |
 | Start session message | Read the project map, or the README and recent Git history | What the **Start session** button asks Claude |
-| Wrap-up line | Memory updated. | **New tab** blinks after a reply with a line that starts with these words (Windows only for now). Clear it to turn the blink off. |
+| Wrap-up line | Memory updated. | **New tab** blinks after a reply with a line that starts with these words (Windows and Mac only for now). Clear it to turn the blink off. |
 | Hourly rate for Today's report | 120 | What an hour of Claude's work is worth to you, in US dollars |
 | "Needs you" alerts | On | A notification when Claude asks something or finishes a long request |
 
@@ -59,4 +59,4 @@ Today's report reads Claude Code's own session files on your computer. The toolk
 
 On Windows, **New tab**, the alerts, and the report's first fill run small PowerShell scripts from the `scripts` folder. If your PC's security policy blocks them, everything else still works.
 
-On a Mac or Linux, the report fills in earlier days with a small Perl script from the same folder. macOS and most Linux systems include Perl.
+On a Mac or Linux, the report fills in earlier days with a small Perl script from the same folder. macOS and most Linux systems include Perl. On a Mac, the button that opens a window or tab, and alerts your terminal can't show itself, use the system's own `osascript`.

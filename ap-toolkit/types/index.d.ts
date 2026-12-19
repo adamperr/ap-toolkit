@@ -164,6 +164,10 @@ export type ToolkitHelperMode = 'lowest' | 'fast' | 'same'
 // walked. Linux inside Windows (WSL) counts as Linux.
 export type ToolkitSystem = 'windows' | 'mac' | 'linux'
 
+// On a Mac, the terminal the session runs in (Batch 66): Apple's Terminal, iTerm2, or any other. It decides what New tab
+// does there. On Windows and Linux it stays 'other' and nothing reads it.
+export type ToolkitMacTerminal = 'terminal' | 'iterm' | 'other'
+
 // The project this session is in: its folder's name, the folder, and its color's key. Colors are kept in $.store as
 // `projectColors`, keyed by the folder in lowercase. Outside a project folder, it's the folder Claude Code started in,
 // and `isOutside` is true.
@@ -228,6 +232,7 @@ declare module 'claude-code' {
       time: ToolkitTime
       tabLit: boolean
       system: ToolkitSystem
+      macTerminal: ToolkitMacTerminal
     }
   }
 }
