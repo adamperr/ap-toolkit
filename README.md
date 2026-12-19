@@ -17,7 +17,7 @@ Press **?** in the controls box for in-app Help.
 | --- | --- | --- |
 | Windows 10 or 11 with Windows Terminal | Nothing: everything works | Yes |
 | Windows without Windows Terminal | **New tab** tells you it can't find Windows Terminal, and there are no tab colors | Not yet |
-| Mac | No **New tab** or **Terminal menu**. The report starts the day you install. In Terminal and other apps that can't show alerts themselves, your Mac shows them under the name Script Editor, which needs permission to send notifications (see **?** for the steps). | Not yet |
+| Mac | No **New tab** or **Terminal menu**. The report starts the day you install. In Terminal and other apps that can't show alerts themselves, your Mac shows them under the name Script Editor, which needs permission to send notifications (**?** has steps to try). macOS can hide the pop-ups while you share or mirror your screen; the alerts still reach Notification Center. | Yes, in Terminal on macOS 26, except the report and the alert pop-ups |
 | Linux, and Linux inside Windows (WSL) | No **New tab**, **Open project folder**, or **Terminal menu**. Alerts show in Ghostty and Kitty. The report starts the day you install. | Not yet |
 
 Clock times and report days follow your computer's time zone.
@@ -42,6 +42,7 @@ To get the wrap-up line, add a rule to your `CLAUDE.md`, such as: When I say "wr
 
 - Claude Code 2.1.310 or later
 - On Windows, Git for Windows
+- On a Mac, Apple's Command Line Tools, which include Git. If your Mac doesn't have them, it offers to install them the first time Claude Code uses Git, and the download can take a while.
 
 ## Install
 
