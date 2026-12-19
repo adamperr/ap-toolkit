@@ -89,6 +89,8 @@ const MAC_NOTIFY = [
   '-e', 'end run',
   'alert',
 ]
+// What runs scripts\backfill.pl (Batch 65). macOS and most Linux systems include it, at this path.
+const PERL = '/usr/bin/perl'
 const NO_TERMINAL = "New tab couldn't find Windows Terminal, which it opens in. It's free in the Microsoft Store."
 
 // Clear, and Stop on a helper's card, count a second press within this long of the first.
@@ -104,9 +106,11 @@ const MENU_PANE = 'terminal-menu'
 // What an hour of Claude's work is worth in Today's report, unless the person set their own rate.
 const DEFAULT_RATE = 120
 // Raised when the backfill counts differently, so it runs once more and redoes its past-day records. Leave it be
-// unless the session files still cover every past day: Claude Code deletes them after a while, so a rerun loses the
-// days they no longer cover.
+// unless the session files still cover every past day: Claude Code deletes them after a while, and a day that's missing a
+// session's file keeps its old record, counted the old way.
 const BACKFILL_VERSION = 4
+// After a read of past session files fails, it isn't tried again for this long: it can take minutes.
+const PAST_RETRY_MS = 86_400_000
 // A tab skips splitting past costs by type while another tab started doing it this recently.
 const SPLIT_WAIT_MS = 15 * 60_000
 // Tools that wait on the person's answer; that wait is left out of Claude's work time.
@@ -219,7 +223,7 @@ const HELP_OFF_WINDOWS: Record<string, string | null> = {
   '**New tab**': null,
   '**Open project folder**': null,
   "**Today's report**":
-    "Claude's time, type of work, and usage by day, week, month, year, or all time. Also `/report`. Days follow this computer's clock. A request that changed files counts as Building. Time Claude waits on your answers isn't counted as work. Counting starts the first time the toolkit runs; filling in earlier days works only on Windows for now. Tokens and cost include helper agents. **API cost** is what the period's work would cost at API prices, which your plan doesn't bill, then the total since the toolkit's first day; each type of work shows its share, and the Year and All time tabs list each month with a running total.",
+    "Claude's time, type of work, and usage by day, week, month, year, or all time. Also `/report`. Days follow this computer's clock. A request that changed files counts as Building. Time Claude waits on your answers isn't counted as work. Work from before the toolkit started counting comes from past session files, which takes Perl (macOS and most Linux systems include it); its cost is estimated from tokens and model prices. Tokens and cost include helper agents. **API cost** is what the period's work would cost at API prices, which your plan doesn't bill, then the total since the toolkit's first day; each type of work shows its share, and the Year and All time tabs list each month with a running total. The estimate check line compares that estimate with Claude Code's own cost for past sessions.",
   '**"Needs you" alerts**':
     'A notification when Claude asks a question, wants a plan OK or a permission, or finishes a request that took 2 minutes or more. It comes from your terminal, so it shows in iTerm2, Ghostty, and Kitty; other terminals ring their bell or show nothing for now. The title names the project, or reads **Claude needs you** outside a project folder. Turn them off in `/config`.',
 }
@@ -1439,28 +1443,68 @@ export function checkText(c: ToolkitCheck): string {
   return `Estimate check: ${plural(c.sessions, 'past session')} · Claude Code ${money(c.claudeUsd)} · estimate ${money(c.estimateUsd)} (${gap}).`
 }
 
+// Whether a script read everything it should have. backfill.ps1 names a file it couldn't read in its error text, then goes
+// on without it and ends with 0, so any error text there counts as a failure. backfill.pl ends with an error instead, and
+// Perl warns of harmless things on its own, such as a language setting the computer doesn't have.
+const readAll = (command: readonly string[], code: number | null, errors: string) =>
+  code === 0 && (command[0] === PERL || errors.trim() === '')
+
+// Every line the script prints since a time; undefined where it can't run or read it all. After a failure it waits a day,
+// since a file that can never be read would otherwise have every session read the whole year again (Batch 65).
+async function pastText($: EngineInterface, sinceMs: number): Promise<string | undefined> {
+  const command = await pastCommand($, sinceMs)
+  if (command === undefined) return undefined
+  const now = await $.clock.now()
+  const failedAt = await $.store.get('pastFailedAt')
+  // A time still to come means the clock was set back, so it doesn't hold anything up.
+  if (typeof failedAt === 'number' && failedAt <= now && now - failedAt < PAST_RETRY_MS) return undefined
+  const text = await readPast($, command).catch(() => undefined)
+  // With no session folder, as on a new computer, there's nothing to read, so that's no failure.
+  const hasFailed = text === undefined && (await $.fs.exists(`${await homeOf($)}/.claude/projects`).catch(() => true))
+  if (hasFailed) await $.store.set('pastFailedAt', now)
+  else await $.store.delete('pastFailedAt')
+  return text
+}
+
+// What the command prints; undefined where it didn't read it all. `$.process.run` passes on only the first 4 MiB a
+// program prints. Where that cuts the lines off, the same command runs again as a stream, which passes on all of it
+// (Batch 65). It's always one run over every session: a helper's file can repeat a reply from another session's, and only
+// a run that reads both counts it once.
+async function readPast($: EngineInterface, command: string[]): Promise<string | undefined> {
+  const r = await $.process.run(command, { timeoutMs: 600_000 })
+  if (!readAll(command, r.exitCode, r.stderr)) return undefined
+  if (!r.isStdoutTruncated) return r.stdout
+  const stream = $.process.spawn({ argv: command })
+  const said = { stdout: '', stderr: '' }
+  for (;;) {
+    const piece = await stream.next()
+    if (piece.done) return readAll(command, piece.value.code, said.stderr) ? said.stdout : undefined
+    said[piece.value.stream] += piece.value.text
+  }
+}
+
 // Once per BACKFILL_VERSION: the past year of session files fills in everything before live counting began, as one
-// `day:YYYY-MM-DD:past` record per day. It replaces the whole-day records earlier versions kept.
+// `day:YYYY-MM-DD:past` record per day. It replaces that day's earlier record, once the whole year is read; until then
+// they all stay. A day keeps its record too where the files no longer have every session the record names, so cleaned-up
+// files never shrink it. The first builds named a day's record `day:YYYY-MM-DD`; a day that has one gets its new count
+// under that name, and the report leaves out its `:past` record. So each day changes in one save, nothing is ever
+// deleted, and no failure can leave a day counted twice or not at all. It leaves live records, one per session, alone.
 async function backfill($: EngineInterface) {
   try {
-    const home = await scriptHome($)
-    if (!home) return
     const now = await $.clock.now()
     const liveSince = Number(await $.store.get('liveSince')) || now
-    const script = `${$.plugin.root}/scripts/backfill.ps1`
-    const since = new Date(now - 366 * 86_400_000).toISOString()
-    const r = await $.process.run([...POWERSHELL, script, '-Projects', `${home}\\.claude\\projects`, '-Since', since], {
-      timeoutMs: 600_000,
-    })
-    if (r.exitCode !== 0) return
-    const days = backfillDays(r.stdout, liveSince)
-    for (const k of await $.store.keys()) {
-      if (/^day:\d{4}-\d{2}-\d{2}(:past)?$/.test(k)) await $.store.delete(k)
+    const text = await pastText($, now - 366 * 86_400_000)
+    if (text === undefined) return
+    for (const [day, d] of Object.entries(backfillDays(text, liveSince))) {
+      const whole = `day:${day}`
+      const key = (await $.store.get(whole)) === undefined ? `${whole}:past` : whole
+      const old = (await $.store.get(key)) as Partial<ReportDay> | undefined
+      if (old?.sessions?.some(s => !d.sessions.includes(s))) continue
+      await $.store.set(key, { ...d, hasTypeCost: true })
     }
-    for (const [day, d] of Object.entries(days)) await $.store.set(`day:${day}:past`, { ...d, hasTypeCost: true })
     await $.store.set('backfilledAt', now)
     await $.store.set('backfillVersion', BACKFILL_VERSION)
-    await splitPastCosts($, r.stdout)
+    await splitPastCosts($, text)
   } catch {}
 }
 
@@ -1498,15 +1542,8 @@ async function splitPastCosts($: EngineInterface, text?: string) {
       // Another tab that started at the same time may be splitting already.
       if (now - (Number(await $.store.get('typeCostSplitStarted')) || 0) < SPLIT_WAIT_MS) return
       await $.store.set('typeCostSplitStarted', now)
-      const home = await scriptHome($)
-      if (!home) return
-      const since = new Date(now - 366 * 86_400_000).toISOString()
-      const script = `${$.plugin.root}/scripts/backfill.ps1`
-      const r = await $.process.run([...POWERSHELL, script, '-Projects', `${home}\\.claude\\projects`, '-Since', since], {
-        timeoutMs: 600_000,
-      })
-      if (r.exitCode !== 0) return
-      lines = r.stdout
+      lines = await pastText($, now - 366 * 86_400_000)
+      if (lines === undefined) return
     }
     // The estimate per record, as the records are kept: before live counting began, one per day; after, one per
     // session per day.
@@ -1539,24 +1576,23 @@ async function checkEstimates($: EngineInterface) {
       if (c) checks[k.slice('costCheck:'.length)] = c
     }
     const due = Object.keys(checks).filter(s => s !== current && checks[s]?.estimateUsd === undefined)
-    const home = await scriptHome($)
-    if (due.length > 0 && home) {
-      const since = new Date(Math.min(...due.map(s => checks[s]?.since ?? 0)) - 86_400_000).toISOString()
-      const script = `${$.plugin.root}/scripts/backfill.ps1`
-      const r = await $.process.run(
-        [...POWERSHELL, script, '-Projects', `${home}\\.claude\\projects`, '-Since', since, '-Sessions', due.join(',')],
-        { timeoutMs: 120_000 },
-      )
-      if (r.exitCode !== 0) return
-      const estimates = sessionEstimates(r.stdout, checks)
-      for (const s of due) {
-        const c = checks[s]
-        if (c) await $.store.set(`costCheck:${s}`, (checks[s] = { ...c, estimateUsd: estimates[s] ?? null }))
+    const since = Math.min(...due.map(s => checks[s]?.since ?? 0)) - 86_400_000
+    const command = due.length > 0 ? await pastCommand($, since, due) : undefined
+    let isRead = due.length === 0
+    if (command !== undefined) {
+      const r = await $.process.run(command, { timeoutMs: 120_000 }).catch(() => undefined)
+      if (r !== undefined && readAll(command, r.exitCode, r.stderr) && !r.isStdoutTruncated) {
+        isRead = true
+        const estimates = sessionEstimates(r.stdout, checks)
+        for (const s of due) {
+          const c = checks[s]
+          if (c) await $.store.set(`costCheck:${s}`, (checks[s] = { ...c, estimateUsd: estimates[s] ?? null }))
+        }
       }
     }
-    // Where the script can't run, no session gets checked, so the newest are kept as they are.
+    // Where their files can't be read, no session gets checked, so the newest are kept as they are.
     const checked = Object.keys(checks)
-      .filter(s => !home || checks[s]?.estimateUsd !== undefined)
+      .filter(s => !isRead || checks[s]?.estimateUsd !== undefined)
       .sort((a, b) => (checks[b]?.at ?? 0) - (checks[a]?.at ?? 0))
     for (const s of checked.slice(CHECKS_KEPT)) await $.store.delete(`costCheck:${s}`)
   } catch {}
@@ -1569,7 +1605,10 @@ async function showReport($: EngineInterface, tab: ReportTab) {
     const from = periodStart(tab, today)
     // Every day is read, for the all-time cost; the period's days are those from its first day through today.
     const dated: { day: string; d: ReportDay }[] = []
-    for (const k of (await $.store.keys()).filter(k => k.startsWith('day:'))) {
+    const keys = (await $.store.keys()).filter(k => k.startsWith('day:'))
+    for (const k of keys) {
+      // A day with a record from the first builds has its past work there.
+      if (k.endsWith(':past') && keys.includes(k.slice(0, 14))) continue
       const d = (await $.store.get(k)) as Partial<ReportDay> | undefined
       if (d) dated.push({ day: k.slice(4, 14), d: { ...emptyDay(), ...d } })
     }
@@ -1637,6 +1676,8 @@ async function showReport($: EngineInterface, tab: ReportTab) {
       hasBackfill: days.some(d => d.isBackfilled === true),
       hasCost: !days.some(isUncosted),
       liveSince: Number(await $.store.get('liveSince')) || null,
+      pastFailedAt:
+        (await $.store.get('backfillVersion')) === BACKFILL_VERSION ? null : Number(await $.store.get('pastFailedAt')) || null,
       check,
     }
     await update($, reportA, () => report)
@@ -1870,9 +1911,22 @@ async function noteSystem($: EngineInterface, cwd: string) {
 const homeOf = async ($: EngineInterface) =>
   (await read($, systemA)) === 'windows' ? $.env.get('USERPROFILE') : $.env.get('HOME')
 
-// The same folder for backfill.ps1, which only Windows can run; undefined elsewhere.
-const scriptHome = async ($: EngineInterface) =>
-  (await read($, systemA)) === 'windows' ? $.env.get('USERPROFILE') : undefined
+// The command that reads the session files changed since a time, or only the given sessions' files: backfill.ps1 on
+// Windows and backfill.pl, which prints the same lines, elsewhere (Batch 65). Undefined where there's no home folder or
+// no Perl, so nothing runs.
+async function pastCommand($: EngineInterface, sinceMs: number, sessions: readonly string[] = []): Promise<string[] | undefined> {
+  const home = await homeOf($)
+  if (!home) return undefined
+  const since = new Date(sinceMs).toISOString()
+  const ids = sessions.join(',')
+  const script = `${$.plugin.root}/scripts/backfill`
+  if ((await read($, systemA)) === 'windows') {
+    const only = ids === '' ? [] : ['-Sessions', ids]
+    return [...POWERSHELL, `${script}.ps1`, '-Projects', `${home}\\.claude\\projects`, '-Since', since, ...only]
+  }
+  if (!(await $.fs.exists(PERL))) return undefined
+  return [PERL, `${script}.pl`, `${home}/.claude/projects`, since, ids]
+}
 
 // What marks a project folder: its own CLAUDE.md or, with none in it or any folder above it, its Git folder (a file in a
 // linked worktree), so people whose projects have no CLAUDE.md get no warning (Batch 63).
@@ -3910,6 +3964,13 @@ export const register: Register = (on, options) => {
           <Text dimColor>
             Work before {localWhen(r.liveSince)} comes from past session files
             {r.hasCost ? '; its cost is estimated from tokens and model prices.' : ', which carry no cost.'}
+          </Text>
+        ) : null}
+        {r.pastFailedAt ? (
+          <Text>
+            ⚠ Earlier days may be missing: on {localWhen(r.pastFailedAt)}, the toolkit couldn't finish reading your past session
+            files. The first session you start after {localWhen(r.pastFailedAt + PAST_RETRY_MS)} tries again. If this stays, ask
+            Claude why AP Toolkit can't read them.
           </Text>
         ) : null}
         {r.hasCost && r.byTimeUsd > 0 ? (

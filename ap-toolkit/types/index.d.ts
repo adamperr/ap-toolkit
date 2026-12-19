@@ -130,6 +130,8 @@ export type ToolkitReport = {
   hasBackfill: boolean
   hasCost: boolean
   liveSince: number | null
+  // When past session files last couldn't all be read, while past days still wait on them (Batch 65).
+  pastFailedAt: number | null
   check: ToolkitCheck | null
 }
 

@@ -17,8 +17,8 @@ Press **?** in the controls box for in-app Help.
 | --- | --- | --- |
 | Windows 10 or 11 with Windows Terminal | Nothing: everything works | Yes |
 | Windows without Windows Terminal | **New tab** tells you it can't find Windows Terminal, and there are no tab colors | Not yet |
-| Mac | No **New tab** or **Terminal menu**. The report starts the day you install. In Terminal and other apps that can't show alerts themselves, your Mac shows them under the name Script Editor, which needs permission to send notifications (**?** has steps to try). macOS can hide the pop-ups while you share or mirror your screen; the alerts still reach Notification Center. | Yes, in Terminal on macOS 26, except the report and the alert pop-ups |
-| Linux, and Linux inside Windows (WSL) | No **New tab**, **Open project folder**, or **Terminal menu**. Alerts show in Ghostty and Kitty. The report starts the day you install. | Not yet |
+| Mac | No **New tab** or **Terminal menu**. In Terminal and other apps that can't show alerts themselves, your Mac shows them under the name Script Editor, which needs permission to send notifications (**?** has steps to try). macOS can hide the pop-ups while you share or mirror your screen; the alerts still reach Notification Center. | Yes, in Terminal on macOS 26, except the report and the alert pop-ups |
+| Linux, and Linux inside Windows (WSL) | No **New tab**, **Open project folder**, or **Terminal menu**. Alerts show in Ghostty and Kitty. Without Perl, the report starts the day you install. | Not yet |
 
 Clock times and report days follow your computer's time zone.
 
@@ -58,3 +58,5 @@ In Claude Code, run these two commands, then restart Claude Code:
 Today's report reads Claude Code's own session files on your computer. The toolkit makes no network calls and sends nothing anywhere.
 
 On Windows, **New tab**, the alerts, and the report's first fill run small PowerShell scripts from the `scripts` folder. If your PC's security policy blocks them, everything else still works.
+
+On a Mac or Linux, the report fills in earlier days with a small Perl script from the same folder. macOS and most Linux systems include Perl.
