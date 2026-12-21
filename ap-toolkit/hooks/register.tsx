@@ -127,15 +127,17 @@ const PAST_RETRY_MS = 86_400_000
 const SPLIT_WAIT_MS = 15 * 60_000
 // Tools that wait on the person's answer; that wait is left out of Claude's work time.
 const WAITING_TOOLS = ['AskUserQuestion', 'ExitPlanMode']
-// API prices in $ per million tokens (claude-api skill, cached 2026-10-06): input, output, 5-minute cache writes,
+// API prices in $ per million tokens (Anthropic's pricing page, read 2026-12-21): input, output, 5-minute cache writes,
 // 1-hour cache writes, cache reads. They estimate the cost of work from past session files, which carry none.
 const PRICES: Record<string, readonly [number, number, number, number, number]> = {
+  'claude-fable-5-2': [8, 40, 10, 16, 0.2],
   'claude-fable-5-1': [10, 50, 12.5, 20, 0.25],
+  'claude-opus-5-6': [4, 20, 5, 8, 0.2],
   'claude-opus-5-5': [4, 20, 5, 8, 0.2],
-  'claude-sonnet-5-5': [2, 10, 2.5, 4, 0.2],
+  'claude-sonnet-5-6': [2, 10, 2.5, 4, 0.1],
+  'claude-sonnet-5-5': [2, 10, 2.5, 4, 0.1],
   'claude-sonnet-5': [2, 10, 2.5, 4, 0.2],
-  // Haiku 5.5 at its price for prompts of 100K tokens or fewer; its cache prices aren't listed, so they follow Sonnet's
-  // ratios to its input price.
+  // Haiku 5.5 at its price for prompts of 100K tokens or fewer.
   'claude-haiku-5-5': [0.1, 0.5, 0.125, 0.2, 0.01],
 }
 // The estimate check keeps this many past sessions.
@@ -346,8 +348,8 @@ const endMark = (a: ToolkitAgent) =>
 
 export const MODELS = [
   { key: 'haiku', label: 'Haiku 5.5', short: 'Haiku', id: 'claude-haiku-5-5' },
-  { key: 'sonnet', label: 'Sonnet 5.5', short: 'Sonnet', id: 'claude-sonnet-5-5' },
-  { key: 'opus', label: 'Opus 5.5', short: 'Opus', id: 'claude-opus-5-5' },
+  { key: 'sonnet', label: 'Sonnet 5.6', short: 'Sonnet', id: 'claude-sonnet-5-6' },
+  { key: 'opus', label: 'Opus 5.6', short: 'Opus', id: 'claude-opus-5-6' },
   { key: 'fable', label: 'Fable 5.2', short: 'Fable', id: 'claude-fable-5-2' },
 ]
 
@@ -447,7 +449,7 @@ const PACE_AFTER_MS = 15 * 60_000
 // At rest, the strip's reset countdown moves on once a minute.
 const STRIP_REFRESH_MS = 60_000
 
-// Which of the four models a name means: "claude-opus-5-5", "Opus 5.5" and "opus" are all Opus.
+// Which of the four models a name means: "claude-opus-5-6", "Opus 5.6" and "opus" are all Opus.
 export function family(name: string | undefined): string | null {
   const n = (name ?? '').toLowerCase()
   return MODELS.find(m => n.includes(m.key))?.key ?? null
@@ -2711,15 +2713,18 @@ export const register: Register = (on, options) => {
     const result = yield* next(e)
     const usage = result.usage ?? undefined
     const model = family(e.model)
-    const cost = usage
-      ? estimatedCost(MODELS.find(m => m.key === model)?.id ?? e.model, {
-          uncached: usage.input_tokens,
-          writes5m: usage.cache_creation_input_tokens,
-          writes1h: 0,
-          cached: usage.cache_read_input_tokens,
-          out: usage.output_tokens,
-        })
-      : 0
+    let cost: number | null = 0
+    if (usage) {
+      const tokens = {
+        uncached: usage.input_tokens,
+        writes5m: usage.cache_creation_input_tokens,
+        writes1h: 0,
+        cached: usage.cache_read_input_tokens,
+        out: usage.output_tokens,
+      }
+      // An older model with its own price keeps it; one without takes the price of today's model of that name.
+      cost = estimatedCost(e.model, tokens) ?? estimatedCost(MODELS.find(m => m.key === model)?.id ?? '', tokens)
+    }
     await updateAgent($, id, a => ({
       ...a,
       model: model ?? a.model,
