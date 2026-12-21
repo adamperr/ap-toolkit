@@ -201,6 +201,7 @@ declare module 'claude-code' {
       usage: ToolkitUsage | null
       sessionTokens: number
       model: string | null
+      modelName: string | null
       effort: string | null
       pending: ToolkitPending | null
       noEffort: string[]

@@ -27,6 +27,7 @@ const controlsOpenA = atom({ plugin: 'ap-toolkit', key: 'controlsOpen' } as cons
 const usageA = atom({ plugin: 'ap-toolkit', key: 'usage' } as const, null)
 const sessionTokensA = atom({ plugin: 'ap-toolkit', key: 'sessionTokens' } as const, 0)
 const modelA = atom({ plugin: 'ap-toolkit', key: 'model' } as const, null)
+const modelNameA = atom({ plugin: 'ap-toolkit', key: 'modelName' } as const, null)
 const effortA = atom({ plugin: 'ap-toolkit', key: 'effort' } as const, null)
 const pendingA = atom({ plugin: 'ap-toolkit', key: 'pending' } as const, null)
 const noEffortA = atom({ plugin: 'ap-toolkit', key: 'noEffort' } as const, [])
@@ -455,6 +456,14 @@ export function family(name: string | undefined): string | null {
   return MODELS.find(m => n.includes(m.key))?.key ?? null
 }
 
+// The model's name with its own version: "claude-opus-5-5" and "Opus 5.5 (1M context)" both read "Opus 5.5". Null for
+// a name with no version, such as "opus".
+export function versionName(name: string | undefined): string | null {
+  const found = /(haiku|sonnet|opus|fable)[ -](\d{1,2})(?:[.-](\d{1,2}))?(?!\d)/i.exec(name ?? '')
+  const short = MODELS.find(m => m.key === family(found?.[1]))?.short
+  return found === null || short === undefined ? null : `${short} ${found[2]}${found[3] === undefined ? '' : `.${found[3]}`}`
+}
+
 // An effort level the panel shows, or null for anything else ("auto", a number, nothing).
 export function effortLevel(value: unknown): string | null {
   const v = typeof value === 'string' ? value.trim().toLowerCase() : ''
@@ -557,6 +566,7 @@ export function limitText(
 
 export type StatusParts = {
   model: string | null
+  name?: string | null
   effort: string | null
   takesEffort: boolean
   helpers: number
@@ -566,7 +576,7 @@ export type StatusParts = {
 // moved to the strip above the prompt. A part not known yet is left out.
 export function statusText(s: StatusParts): string {
   return [
-    modelLabel(s.model),
+    s.name ?? modelLabel(s.model),
     s.takesEffort ? effortLabel(s.effort) : undefined,
     s.helpers === 1 ? '1 helper working' : s.helpers > 1 ? `${s.helpers} helpers working` : undefined,
   ]
@@ -2347,15 +2357,27 @@ async function saveEffort($: EngineInterface, model: string | null, effort: stri
   } catch {}
 }
 
-// The engine queues the command and runs it once Claude is idle; the panel shows it as waiting until then.
+// Reads the model in use from Claude Code: its family, and its name with its version. Resolves to the family; a model
+// outside the four families changes nothing and resolves to null.
+async function noteModel($: EngineInterface): Promise<string | null> {
+  const inUse = await $.session.model()
+  const model = family(inUse)
+  if (model !== null) {
+    await update($, modelA, () => model)
+    await update($, modelNameA, () => versionName(inUse))
+  }
+  return model
+}
+
+// The engine queues the command and runs it once Claude is idle; the panel shows it as waiting until then. Claude Code
+// can turn a switch down with only a message in the conversation, so the panel then shows the model really in use.
 async function switchModel($: EngineInterface, key: string) {
   const m = MODELS.find(x => x.key === key)
   if (!m) return
   await update($, pendingA, p => ({ ...(p ?? {}), model: key }))
   try {
     await $.command.run({ command: 'model', args: m.id })
-    await update($, modelA, () => key)
-    const effort = await savedEffort($, key)
+    const effort = await savedEffort($, await noteModel($))
     await update($, effortA, () => effort)
   } catch {
     $.ui.toast(`Couldn't switch to ${m.label}.`)
@@ -2425,9 +2447,7 @@ export const register: Register = (on, options) => {
       }
     } catch {}
     try {
-      const model = family(await $.session.model())
-      await update($, modelA, old => model ?? old)
-      const effort = await savedEffort($, model)
+      const effort = await savedEffort($, await noteModel($))
       await update($, effortA, old => effort ?? old)
     } catch {}
     try {
@@ -2687,6 +2707,7 @@ export const register: Register = (on, options) => {
           const effort = effortLevel(e.effort)
           const takesNone = e.effort === undefined
           await update($, modelA, () => model)
+          await update($, modelNameA, () => versionName(e.model))
           await update($, effortA, () => effort)
           let before: string[] = []
           let after: string[] = []
@@ -2739,13 +2760,9 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'model' }, async ($, e, next) => {
     const result = await next(e)
     try {
-      const model = family(await $.session.model())
-      let isChanged = false
-      await update($, modelA, old => {
-        isChanged = model !== null && model !== old
-        return model ?? old
-      })
-      if (isChanged) {
+      const before = await read($, modelA)
+      const model = await noteModel($)
+      if (model !== null && model !== before) {
         const effort = await savedEffort($, model)
         await update($, effortA, () => effort)
       }
@@ -2774,6 +2791,7 @@ export const register: Register = (on, options) => {
       const model = await read($, modelA)
       const text = statusText({
         model,
+        name: await read($, modelNameA),
         effort: await read($, effortA),
         takesEffort: takesEffortOf(await read($, hasEffortA), (await read($, noEffortA)) ?? [], model),
         helpers: (await read($, helpersA)) ?? 0,
@@ -2790,6 +2808,7 @@ export const register: Register = (on, options) => {
     const usage = await read($, usageA)
     const sessionTokens = (await read($, sessionTokensA)) ?? 0
     const model = await read($, modelA)
+    const modelName = (await read($, modelNameA)) ?? modelLabel(model)
     const effort = await read($, effortA)
     const pending = await read($, pendingA)
     const noEffort = (await read($, noEffortA)) ?? []
@@ -3253,7 +3272,7 @@ export const register: Register = (on, options) => {
         : `Context ${' '.repeat(METER)} ${Math.round(contextShown)}%  ${amount(usage.contextTokens ?? 0)}/${amount(usage.contextWindow)}`
             .length
     const modelWidth =
-      `${modelLabel(model)}${takesEffort && effortLabel(effort) ? ` · ${effortLabel(effort)}` : ''}`.length + 2
+      `${modelName}${takesEffort && effortLabel(effort) ? ` · ${effortLabel(effort)}` : ''}`.length + 2
     const limitWidth = (name: string, l: ToolkitLimit, isShort: boolean, isNoteOut = false) => {
       const t = limitText(l, now, isShort)
       const notes = [isNoteOut ? '' : t.note, t.isPace ? resetText(l, now, isShort) : ''].filter(Boolean)
@@ -3386,7 +3405,7 @@ export const register: Register = (on, options) => {
           </Box>
           <Box flexShrink={0} gap={1}>
             <Text>
-              <Text color="claude">{modelLabel(model)}</Text>
+              <Text color="claude">{modelName}</Text>
               {takesEffort && effortLabel(effort) ? (
                 <Text>
                   <Text dimColor> · </Text>
@@ -3589,10 +3608,11 @@ export const register: Register = (on, options) => {
 
     if (!isControlsShown) return band(null)
 
-    const shownModel = pending?.model ?? model
+    // A session on an older version lights none of the buttons, so a press on its family's moves it to the new one.
+    const shownModel = pending?.model ? modelLabel(pending.model) : modelName
     const shownEffort = pending?.effort ?? effort
     const whyNoEffort = hasEffort
-      ? `${modelLabel(model)} doesn't use an effort setting.`
+      ? `${modelName} doesn't use an effort setting.`
       : "This version of Claude Code doesn't have /effort."
 
     const waiting =
@@ -3730,8 +3750,8 @@ export const register: Register = (on, options) => {
             [
               <Box gap={chipGap} flexShrink={0}>
                 {MODELS.map((m, i) =>
-                  chip(`model-${m.key}`, modelChips[i] ?? m.label, m.key === shownModel, 'claude', () =>
-                    m.key === shownModel ? undefined : switchModel($, m.key),
+                  chip(`model-${m.key}`, modelChips[i] ?? m.label, m.label === shownModel, 'claude', () =>
+                    m.label === shownModel ? undefined : switchModel($, m.key),
                   ),
                 )}
               </Box>,
