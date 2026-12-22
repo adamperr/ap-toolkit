@@ -782,15 +782,27 @@ export function packRows(widths: readonly number[], gap: number, room: number): 
   return Math.max(1, rows)
 }
 
-// Which parts of the work view fit in so many rows: parts give way in the order named until the rest fit. A part not
-// named never gives way.
-export function fitParts(rows: number, parts: readonly { key: string; rows: number }[], order: readonly string[]): Set<string> {
+// Which parts of the work view fit in so many rows: parts give way in the order named until the rest fit, then any that
+// fit in the rows left over come back, the last to go first, but none without the part it sits under. A part not named
+// never gives way.
+export function fitParts(
+  rows: number,
+  parts: readonly { key: string; rows: number; under?: string }[],
+  order: readonly string[],
+): Set<string> {
   const kept = new Set(parts.map(p => p.key))
   let total = parts.reduce((n, p) => n + p.rows, 0)
   for (const key of order) {
     if (total <= rows) break
     const p = parts.find(x => x.key === key)
     if (p !== undefined && kept.delete(key)) total -= p.rows
+  }
+  for (const key of [...order].reverse()) {
+    const p = parts.find(x => x.key === key)
+    if (p === undefined || kept.has(key) || total + p.rows > rows) continue
+    if (p.under !== undefined && !kept.has(p.under)) continue
+    kept.add(key)
+    total += p.rows
   }
   return kept
 }
@@ -1022,17 +1034,26 @@ async function addHelperTime($: EngineInterface, a: ToolkitAgent, now: number) {
 async function endAgent($: EngineInterface, id: string, reason: string, usage: TurnTokens | undefined) {
   try {
     const now = await $.clock.now()
-    const was = ((await read($, agentsA)) ?? []).find(a => a.id === id)
-    const status = reason === 'answer' ? 'done' : reason === 'aborted' ? 'stopped' : 'failed'
+    const status: ToolkitAgent['status'] = reason === 'answer' ? 'done' : reason === 'aborted' ? 'stopped' : 'failed'
+    // A helper's own end and settleAgents can land together, so only the write that ends the line adds its time
+    // (Batch 71).
+    let ended: ToolkitAgent | undefined
     // A helper the person stopped stays stopped, whatever its own end says.
-    await updateAgent($, id, a => ({
-      ...a,
-      status: a.status === 'stopped' ? 'stopped' : status,
-      doing: '',
-      endedAt: now,
-      tokens: Math.max(a.tokens, newTokens(usage)),
-    }))
-    if (was !== undefined && isWorking(was)) await addHelperTime($, was, now)
+    await update($, agentsA, old => {
+      ended = (old ?? []).find(a => a.id === id && isWorking(a))
+      return (old ?? []).map(a =>
+        a.id !== id
+          ? a
+          : {
+              ...a,
+              status: a.status === 'stopped' ? 'stopped' : status,
+              doing: '',
+              endedAt: now,
+              tokens: Math.max(a.tokens, newTokens(usage)),
+            },
+      )
+    })
+    if (ended !== undefined) await addHelperTime($, ended, now)
     if (!((await read($, agentsA)) ?? []).some(isWorking) && (await read($, runA)) == null) stopTicker()
   } catch {}
 }
@@ -1073,13 +1094,15 @@ async function settleAgents($: EngineInterface) {
     const listed = await $.agent.list()
     const now = await $.clock.now()
     const endedOf = (a: ToolkitAgent) => (isWorking(a) ? ENDED[listed.find(l => l.id === a.id)?.status ?? ''] : undefined)
-    await update($, agentsA, old =>
-      (old ?? []).map(a => {
+    let ended: ToolkitAgent[] = []
+    await update($, agentsA, old => {
+      ended = (old ?? []).filter(a => endedOf(a) !== undefined)
+      return (old ?? []).map(a => {
         const status = endedOf(a)
         return status !== undefined ? { ...a, status, doing: '', endedAt: now } : a
-      }),
-    )
-    for (const a of agents.filter(a => endedOf(a) !== undefined)) await addHelperTime($, a, now)
+      })
+    })
+    for (const a of ended) await addHelperTime($, a, now)
   } catch {}
 }
 
@@ -2069,6 +2092,10 @@ export const isSpareFolder = (dir: string) => /[\\/]\.claude[\\/]spares[\\/]spar
 // The folder the folder check last looked at, so a session that moves gets checked again.
 let checkedCwd: string | null = null
 
+// What a /clear carries over: the project and its folder warning, which don't change with it, and what the report and
+// Terminal menu panes showed, since they stay open through it.
+let carried: { project: ToolkitProject | null; folderWarning: string | null; tab: ReportTab | null; isMenuRead: boolean } | null = null
+
 // A spare session has no folder of its own yet: no warning, no name or color, and the strip reads Session.
 async function clearFolder($: EngineInterface) {
   await update($, folderWarningA, () => null)
@@ -2409,6 +2436,54 @@ async function setControlsOpen($: EngineInterface, value: boolean) {
   if (value) await noteRemote($)
 }
 
+// Reads what the panel shows into the session's values: the saved settings, the model and effort, the version, the
+// limits, and the helpers. A session's start needs it, and so does a /clear, which empties those values.
+async function fillPanel($: EngineInterface, cwd: string) {
+  await noteSystem($, cwd)
+  try {
+    const controlsOpen = (await $.store.get('controlsOpen')) === true
+    await update($, controlsOpenA, () => controlsOpen)
+    const cleanView = (await $.store.get('cleanView')) !== false
+    await update($, cleanViewA, () => cleanView)
+    const savedMode = await $.store.get('helperMode')
+    const helperMode = HELPER_MODES.find(m => m.key === savedMode)?.key ?? 'lowest'
+    await update($, helperModeA, () => helperMode)
+    await update($, clearArmedA, () => false)
+    await update($, stopArmedA, () => null)
+    // A /clear keeps the same module, so a blink still going stops here too.
+    await stopTabFlash($)
+    // A reload mid-turn keeps the run in $.state; its clock starts again.
+    if ((await read($, runA)) != null) startTicker($)
+    const noEffort = await $.store.get('noEffort')
+    if (Array.isArray(noEffort)) {
+      await update($, noEffortA, () => noEffort.filter((x): x is string => typeof x === 'string'))
+    }
+  } catch {}
+  try {
+    const effort = await savedEffort($, await noteModel($))
+    await update($, effortA, old => effort ?? old)
+  } catch {}
+  try {
+    const names = (await $.command.list()).map(c => c.name)
+    await update($, hasEffortA, () => names.includes('effort'))
+  } catch {}
+  await noteRemote($)
+  // The panel's version tag comes from plugin.json, so a batch bumps it in one place.
+  try {
+    const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version?: unknown }
+    await update($, versionA, () => (typeof manifest.version === 'string' ? manifest.version : null))
+  } catch {}
+  try {
+    const usage = await $.session.usage()
+    await update($, fiveHourA, () => fiveHourOf(usage.rateLimits))
+    await update($, contextA, () => usage.context.percent ?? null)
+    await noteUsage($, usage)
+  } catch {}
+  await countSessionTokens($)
+  await countHelpers($)
+  await checkNudge($)
+}
+
 export const register: Register = (on, options) => {
   ticker = null
   frames = null
@@ -2426,47 +2501,7 @@ export const register: Register = (on, options) => {
   const wrapped = wrapDone(typeof options.wrapUpLine === 'string' ? options.wrapUpLine : WRAP_LINE)
 
   on('session.start', async ($, e, next) => {
-    await noteSystem($, e.cwd)
-    try {
-      const controlsOpen = (await $.store.get('controlsOpen')) === true
-      await update($, controlsOpenA, () => controlsOpen)
-      const cleanView = (await $.store.get('cleanView')) !== false
-      await update($, cleanViewA, () => cleanView)
-      const savedMode = await $.store.get('helperMode')
-      const helperMode = HELPER_MODES.find(m => m.key === savedMode)?.key ?? 'lowest'
-      await update($, helperModeA, () => helperMode)
-      await update($, clearArmedA, () => false)
-      await update($, stopArmedA, () => null)
-      // A /clear starts the session over in the same module, so a blink still going stops here too.
-      await stopTabFlash($)
-      // A reload mid-turn keeps the run in $.state; its clock starts again.
-      if ((await read($, runA)) != null) startTicker($)
-      const noEffort = await $.store.get('noEffort')
-      if (Array.isArray(noEffort)) {
-        await update($, noEffortA, () => noEffort.filter((x): x is string => typeof x === 'string'))
-      }
-    } catch {}
-    try {
-      const effort = await savedEffort($, await noteModel($))
-      await update($, effortA, old => effort ?? old)
-    } catch {}
-    try {
-      const names = (await $.command.list()).map(c => c.name)
-      await update($, hasEffortA, () => names.includes('effort'))
-    } catch {}
-    await noteRemote($)
-    // The panel's version tag comes from plugin.json, so a batch bumps it in one place.
-    try {
-      const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version?: unknown }
-      await update($, versionA, () => (typeof manifest.version === 'string' ? manifest.version : null))
-    } catch {}
-    try {
-      const usage = await $.session.usage()
-      await update($, fiveHourA, () => fiveHourOf(usage.rateLimits))
-      await update($, contextA, () => usage.context.percent ?? null)
-      await noteUsage($, usage)
-    } catch {}
-    await countSessionTokens($)
+    await fillPanel($, e.cwd)
     try {
       stripTimer ??= $.clock.every(STRIP_REFRESH_MS, () => {
         void $.clock
@@ -2476,8 +2511,6 @@ export const register: Register = (on, options) => {
           .catch(() => {})
       })
     } catch {}
-    await countHelpers($)
-    await checkNudge($)
     await dropSpareFolders($)
     await checkFolder($, e.cwd)
     try {
@@ -2488,6 +2521,24 @@ export const register: Register = (on, options) => {
       $.clock.after(20_000, () => void checkEstimates($))
     } catch {}
     return next(e)
+  })
+
+  // A /clear empties the session's values and fires no session.start, so the panel fills again here, with the project's
+  // name and color, and a report or menu left open gets its figures back (Batch 71).
+  on('classic.SessionStart', { source: 'clear' }, async ($, e, next) => {
+    const result = await next(e)
+    try {
+      const was = carried
+      carried = null
+      if (was !== null) {
+        await update($, projectA, () => was.project)
+        await update($, folderWarningA, () => was.folderWarning)
+      }
+      await fillPanel($, await $.session.cwd())
+      if (was !== null && was.tab !== null) await showReport($, was.tab)
+      if (was?.isMenuRead) await showMenu($)
+    } catch {}
+    return result
   })
 
   on('command.run', { command: 'report' }, async $ => {
@@ -2523,6 +2574,12 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
       try {
+        carried = {
+          project: await read($, projectA),
+          folderWarning: await read($, folderWarningA),
+          tab: (await read($, reportA))?.tab ?? null,
+          isMenuRead: (await read($, menuA)) != null,
+        }
         await update($, sessionTokensA, () => 0)
         await update($, timeA, () => NO_TIME)
         await update($, usageA, old =>
@@ -2941,22 +2998,25 @@ export const register: Register = (on, options) => {
       pending == null
         ? ''
         : [pending.model ? modelLabel(pending.model) : '', pending.effort ? effortLabel(pending.effort) : ''].filter(Boolean).join(' · ')
-    const hasTimeRow = pending != null || timeParts.length > 0 || remote != null
+
     // The rows the open box takes: its border and title, the Color row where the colors leave the title, then each row
     // as its groups wrap at this width, with one more where its setting wraps under its actions.
     const rowsOf = (widths: number[], hasRight: boolean) =>
       packRows([ROW_LABEL + (widths[0] ?? 0), ...widths.slice(1)], GROUP_GAP, leftRoom) + (hasRight && !isSideBySide ? 1 : 0)
-    const controlsRows =
+    const timeRowsOf = (widths: number[]) =>
+      widths.length > 0
+        ? rowsOf(widths, remote != null)
+        : remote != null
+          ? 1
+          : 0
+    const timeRows = timeRowsOf(hasThisSession ? [...timeWidths, 'this session'.length] : timeWidths)
+    const fullRows =
       3 +
       (project != null && projectColor && !isColorOnTitle ? 1 : 0) +
       rowsOf([chipsWidth(modelChips)], true) +
       rowsOf([...sessionLaunches.map(l => buttonCells(sessionName(l))), buttonCells(clearLabel), buttonCells('Compact')], true) +
       rowsOf([...toolLaunches.map(l => buttonCells(toolName(l))), ...versionTail], true) +
-      (hasTimeRow
-        ? pending != null
-          ? 1 + (remote != null && !isSideBySide ? 1 : 0)
-          : rowsOf(hasThisSession ? [...timeWidths, 'this session'.length] : timeWidths, remote != null)
-        : 0)
+      (pending != null ? 1 + (remote != null && !isSideBySide ? 1 : 0) : timeRows)
 
     // The work view: while Claude works, Steps, Time, Now, then shells and helpers stack above the strip, each section
     // ending in a gray row; after the turn, one Done line folds them in until the next message. While the clock moves,
@@ -3446,6 +3506,26 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
+    // The band shows at most maxRows rows, and a taller one scrolls from the top, which takes the strip out of view. So
+    // where the open box and the strip don't fit on their own, the session's time leaves the box (Batch 71), and the
+    // work view gets the rows still left.
+    const bandRows = e.props.maxRows - (folderWarning == null ? 0 : 1) - (nudge == null ? 0 : 1) - stripRows
+    const isTimeOut = isControlsShown && pending == null && fullRows > bandRows && timeRowsOf([]) < timeRows
+    const controlsRows = !isControlsShown ? 0 : isTimeOut ? fullRows - timeRows + timeRowsOf([]) : fullRows
+    const shownTime = isTimeOut ? [] : timeParts
+    const hasTimeRow = pending != null || shownTime.length > 0 || remote != null
+    const room = e.props.bodyColumns - STRIP_LABEL - 1
+    // Helpers still working are the last lines to give way, the newest first: the line under the prompt counts them all.
+    const workingKeys = nest(agents)
+      .filter(x => isWorking(x.agent))
+      .map(x => `helper:${x.agent.id}`)
+      .reverse()
+    const helperPart = ({ agent: a }: { agent: ToolkitAgent }) => ({
+      key: `helper:${a.id}`,
+      rows: packRows([WORK_COLUMN, helperDoing(a).length], 2, room - 6 - helperEnd(a).length),
+      ...(workingKeys.includes(`helper:${a.parentId}`) ? { under: `helper:${a.parentId}` } : {}),
+    })
+
     let work: RenderElement | null = null
     if (isLive && run) {
       const turnTokens = Math.max(0, sessionTokens - (run.tokensAtStart ?? sessionTokens))
@@ -3462,10 +3542,9 @@ export const register: Register = (on, options) => {
             : `· ends about ${localClock(finish, at)}, ${leftText(finish - at)}`
       const helpers = nest(agents)
 
-      // The band shows at most maxRows rows, and a taller one scrolls from the top, which takes the strip out of view.
-      // So the work view gives way, least needed first: the gray rows, the checklist, the Time line, finished helpers,
-      // the oldest shells, then the Now line. Each line's rows come from its parts' widths, a column to spare.
-      const room = e.props.bodyColumns - STRIP_LABEL - 1
+      // The work view gives way least needed first: the gray rows, the checklist, the Time line, finished helpers, the
+      // oldest shells, the Now line, then helpers still working, and Steps where the open box needs its row. Each
+      // line's rows come from its parts' widths, a column to spare.
       const turnWidth =
         `this turn ${amount(turnTokens - turnOut)} in · ${amount(turnOut)} out${turnCost === null ? '' : ` · ${money(turnCost)}`}`.length
       const stepWidth =
@@ -3485,43 +3564,40 @@ export const register: Register = (on, options) => {
         { key: 'time', rows: packRows(ends === null ? [started.length] : [started.length, ends.length], 1, room) },
         { key: 'now', rows: 1 },
         ...shells.map(s => ({ key: `shell:${s.id}`, rows: packRows([WORK_COLUMN, s.why.length], 2, room - 4 - shellEnd(s).length) })),
-        ...helpers.map(({ agent: a }) => ({
-          key: `helper:${a.id}`,
-          rows: packRows([WORK_COLUMN, helperDoing(a).length], 2, room - 6 - helperEnd(a).length),
-        })),
+        ...helpers.map(helperPart),
       ]
       const shellKeys = (status: readonly ToolkitShell['status'][]) =>
         shells.filter(s => status.includes(s.status)).map(s => `shell:${s.id}`)
-      const kept = fitParts(
-        e.props.maxRows - (folderWarning == null ? 0 : 1) - (nudge == null ? 0 : 1) - (isControlsShown ? controlsRows : 0) - stripRows,
-        parts,
-        [
-          'gray',
-          'checklist',
-          'time',
-          ...helpers.filter(x => !isWorking(x.agent)).map(x => `helper:${x.agent.id}`),
-          ...shellKeys(['done', 'background']),
-          ...shellKeys(['failed']),
-          ...shellKeys(['running']),
-          'now',
-        ],
-      )
+      const kept = fitParts(bandRows - controlsRows, parts, [
+        'gray',
+        'checklist',
+        'time',
+        ...helpers.filter(x => !isWorking(x.agent)).map(x => `helper:${x.agent.id}`),
+        ...shellKeys(['done', 'background']),
+        ...shellKeys(['failed']),
+        ...shellKeys(['running']),
+        'now',
+        ...workingKeys,
+        ...(isControlsShown ? ['steps'] : []),
+      ])
       const isGray = kept.has('gray')
       const shownShells = shells.filter(s => kept.has(`shell:${s.id}`))
       const shownHelpers = helpers.filter(x => kept.has(`helper:${x.agent.id}`))
 
       work = (
         <Box flexDirection="column">
-          <Box justifyContent="space-between" columnGap={3}>
-            <Box flexShrink={1}>
-              {label('Steps')}
-              <Box flexWrap="wrap" columnGap={2} flexShrink={1}>
-                {stepsBar}
-                {stepText}
+          {kept.has('steps') ? (
+            <Box justifyContent="space-between" columnGap={3}>
+              <Box flexShrink={1}>
+                {label('Steps')}
+                <Box flexWrap="wrap" columnGap={2} flexShrink={1}>
+                  {stepsBar}
+                  {stepText}
+                </Box>
               </Box>
+              <Box flexShrink={0}>{turnPart(turnTokens, turnOut, turnCost)}</Box>
             </Box>
-            <Box flexShrink={0}>{turnPart(turnTokens, turnOut, turnCost)}</Box>
-          </Box>
+          ) : null}
           {todos.length > 0 && kept.has('checklist') ? checklist : null}
           {isGray ? grayRow() : null}
           {kept.has('time') ? (
@@ -3567,32 +3643,35 @@ export const register: Register = (on, options) => {
           ) : null}
         </Box>
       )
-    } else if (done && !e.props.isWorking) {
-      const d = doneLine(done, now)
-      work = (
-        <Box flexDirection="column">
-          <Box justifyContent="space-between" columnGap={3}>
-            <Box flexShrink={1}>
-              {label('Done')}
-              <Text wrap="truncate-end">
-                <Text color={d.color}>{d.mark}</Text> {d.text}
-              </Text>
-            </Box>
-            {done.tokens === undefined ? null : (
-              <Box flexShrink={0}>{turnPart(done.tokens, Math.min(done.tokens, done.tokensOut ?? 0), done.costUsd ?? null)}</Box>
+    } else {
+      // After the turn, the gray row gives way first, then the Done line, then the helpers.
+      const isDone = done != null && !e.props.isWorking
+      const helpers = nest(agents.filter(isWorking))
+      const parts = [...(isDone ? [{ key: 'done', rows: 1 }] : []), ...helpers.map(helperPart), { key: 'gray', rows: 1 }]
+      const kept = fitParts(bandRows - controlsRows, parts, ['gray', 'done', ...workingKeys])
+      const d = isDone && kept.has('done') ? doneLine(done, now) : null
+      const shownHelpers = helpers.filter(x => kept.has(`helper:${x.agent.id}`))
+      if (d !== null || shownHelpers.length > 0) {
+        work = (
+          <Box flexDirection="column">
+            {d === null || done == null ? null : (
+              <Box justifyContent="space-between" columnGap={3}>
+                <Box flexShrink={1}>
+                  {label('Done')}
+                  <Text wrap="truncate-end">
+                    <Text color={d.color}>{d.mark}</Text> {d.text}
+                  </Text>
+                </Box>
+                {done.tokens === undefined ? null : (
+                  <Box flexShrink={0}>{turnPart(done.tokens, Math.min(done.tokens, done.tokensOut ?? 0), done.costUsd ?? null)}</Box>
+                )}
+              </Box>
             )}
+            {shownHelpers.map(helperRow)}
+            {kept.has('gray') ? grayRow() : null}
           </Box>
-          {nest(agents.filter(isWorking)).map(helperRow)}
-          {grayRow()}
-        </Box>
-      )
-    } else if (working > 0) {
-      work = (
-        <Box flexDirection="column">
-          {nest(agents.filter(isWorking)).map(helperRow)}
-          {grayRow()}
-        </Box>
-      )
+        )
+      }
     }
 
     // Everything stacks above the strip: warnings, the work view, then the controls.
@@ -3697,15 +3776,17 @@ export const register: Register = (on, options) => {
     // where they don't fit; then the setting on the right, its label and control in the fixed-width column.
     const boxRow = (label: string, groups: (RenderElement | null)[], setting: { label: string; control: RenderElement } | null) => (
       <Box flexWrap="wrap" columnGap={GROUP_GAP} justifyContent="space-between">
-        <Box flexWrap="wrap" columnGap={GROUP_GAP} flexShrink={1}>
-          <Box flexShrink={0}>
-            <Box width={ROW_LABEL} flexShrink={0}>
-              <Text dimColor>{label}</Text>
+        {groups.length === 0 && !isSideBySide ? null : (
+          <Box flexWrap="wrap" columnGap={GROUP_GAP} flexShrink={1}>
+            <Box flexShrink={0}>
+              <Box width={ROW_LABEL} flexShrink={0}>
+                <Text dimColor>{label}</Text>
+              </Box>
+              {groups[0] ?? null}
             </Box>
-            {groups[0] ?? null}
+            {groups.slice(1)}
           </Box>
-          {groups.slice(1)}
-        </Box>
+        )}
         {setting === null ? null : (
           <Box width={rightWidth} flexShrink={0}>
             <Box width={RIGHT_LABEL} flexShrink={0}>
@@ -3805,17 +3886,17 @@ export const register: Register = (on, options) => {
           )}
           {hasTimeRow
             ? boxRow(
-                timeParts.length > 0 && waiting === null ? 'TIME' : '',
+                shownTime.length > 0 && waiting === null ? 'TIME' : '',
                 waiting !== null
                   ? [waiting]
                   : [
-                      ...timeParts.map(p => (
+                      ...shownTime.map(p => (
                         <Text>
                           <Text dimColor>{p.label} </Text>
                           {duration(p.ms)}
                         </Text>
                       )),
-                      hasThisSession ? <Text dimColor>this session</Text> : null,
+                      ...(hasThisSession && !isTimeOut ? [<Text dimColor>this session</Text>] : []),
                     ],
                 remote == null
                   ? null
